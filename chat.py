@@ -1988,17 +1988,30 @@ const filaLocal = [];
 let reproduzindo = false;
 let reconexao = 1000;
 let socket = null;
+let somAtualId = 0;
+
+const TIMEOUT_CARREGAMENTO = 20000;
+const TENTATIVAS_AUDIO = 3;
+
+audio.preload = "auto";
+audio.autoplay = false;
 
 function conectarWebSocket() {
-    const protocolo = location.protocol === "https:" ? "wss://" : "ws://";
-    socket = new WebSocket(protocolo + location.host + "/ws");
+    if (socket && (
+        socket.readyState === WebSocket.CONNECTING ||
+        socket.readyState === WebSocket.OPEN
+    )) return;
 
-    socket.addEventListener("open", () => {
+    const protocolo = location.protocol === "https:" ? "wss://" : "ws://";
+    const conexao = new WebSocket(protocolo + location.host + "/ws");
+    socket = conexao;
+
+    conexao.addEventListener("open", () => {
         console.log("[OBS] WebSocket conectado.");
         reconexao = 1000;
     });
 
-    socket.addEventListener("message", (evento) => {
+    conexao.addEventListener("message", (evento) => {
         try {
             const dados = JSON.parse(evento.data);
             if (dados.tipo === "som" && dados.som) {
@@ -2010,15 +2023,105 @@ function conectarWebSocket() {
         }
     });
 
-    socket.addEventListener("close", () => {
+    conexao.addEventListener("close", () => {
+        if (socket === conexao) socket = null;
         console.warn("[OBS] WebSocket desconectado. Reconectando...");
         setTimeout(conectarWebSocket, reconexao);
         reconexao = Math.min(reconexao * 2, 15000);
     });
 
-    socket.addEventListener("error", () => {
-        socket.close();
+    conexao.addEventListener("error", () => {
+        try { conexao.close(); } catch (_) {}
     });
+}
+
+function aguardarAudioPronto(id) {
+    return new Promise((resolve, reject) => {
+        let concluido = false;
+
+        const limpar = () => {
+            clearTimeout temporizador;
+            audio.removeEventListener("canplay", pronto);
+            audio.removeEventListener("canplaythrough", pronto);
+            audio.removeEventListener("error", falhou);
+            audio.removeEventListener("abort", abortado);
+        };
+
+        const terminar = (erro) => {
+            if (concluido) return;
+            concluido = true;
+            limpar();
+            if (id !== somAtualId) {
+                reject(new Error("Carregamento substituído por outro som."));
+            } else if (erro) {
+                reject(erro);
+            } else {
+                resolve();
+            }
+        };
+
+        const pronto = () => terminar();
+        const falhou = () => terminar(
+            new Error("O navegador não conseguiu carregar o arquivo de áudio.")
+        );
+        const abortado = () => terminar(
+            new Error("O carregamento do áudio foi interrompido.")
+        );
+
+        const clearTimeout = window.setTimeout(() => {
+            terminar(new Error("Tempo limite ao carregar o áudio."));
+        }, TIMEOUT_CARREGAMENTO);
+
+        audio.addEventListener("canplay", pronto, { once: true });
+        audio.addEventListener("canplaythrough", pronto, { once: true });
+        audio.addEventListener("error", falhou, { once: true });
+        audio.addEventListener("abort", abortado, { once: true });
+
+        if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+            terminar();
+        }
+    });
+}
+
+async function tocarSom(som, id) {
+    let ultimoErro = null;
+
+    for (let tentativa = 1; tentativa <= TENTATIVAS_AUDIO; tentativa++) {
+        if (id !== somAtualId) return;
+
+        try {
+            audio.pause();
+            audio.removeAttribute("src");
+            audio.load();
+
+            audio.src = som.url;
+            audio.load();
+
+            await aguardarAudioPronto(id);
+
+            if (id !== somAtualId) return;
+
+            await audio.play();
+            console.log("[OBS] Áudio iniciado:", som.nome);
+            return;
+        } catch (erro) {
+            ultimoErro = erro;
+            console.warn(
+                "[OBS] Falha ao carregar/tocar " + som.nome +
+                " (tentativa " + tentativa + "/" + TENTATIVAS_AUDIO + "):",
+                erro
+            );
+
+            if (id !== somAtualId) return;
+            audio.pause();
+
+            if (tentativa < TENTATIVAS_AUDIO) {
+                await new Promise(resolve => setTimeout(resolve, 500 * tentativa));
+            }
+        }
+    }
+
+    throw ultimoErro || new Error("Não foi possível reproduzir o áudio.");
 }
 
 async function reproduzirProximo() {
@@ -2026,33 +2129,38 @@ async function reproduzirProximo() {
 
     const som = filaLocal.shift();
     reproduzindo = true;
+    const id = ++somAtualId;
 
     nomeElemento.textContent = som.jogador + " tocou " + som.nome;
     nomeElemento.style.display = "block";
-    audio.src = som.url;
 
     try {
-        await audio.play();
+        await tocarSom(som, id);
     } catch (erro) {
-        console.error("[OBS] Não foi possível reproduzir o áudio:", erro);
-        finalizarSom();
+        console.error("[OBS] Som descartado após novas tentativas:", erro);
+        finalizarSom(id);
     }
 }
 
-function finalizarSom() {
-    if (!reproduzindo) return;
+function finalizarSom(id = somAtualId) {
+    if (!reproduzindo || id !== somAtualId) return;
 
     reproduzindo = false;
     nomeElemento.style.display = "none";
     nomeElemento.textContent = "";
+    audio.pause();
     audio.removeAttribute("src");
     audio.load();
 
     reproduzirProximo();
 }
 
-audio.addEventListener("ended", finalizarSom);
-audio.addEventListener("error", finalizarSom);
+audio.addEventListener("ended", () => finalizarSom());
+audio.addEventListener("error", () => {
+    if (reproduzindo && audio.error) {
+        console.warn("[OBS] Erro de mídia:", audio.error.message || audio.error.code);
+    }
+});
 
 conectarWebSocket();
 </script>
