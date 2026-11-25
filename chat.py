@@ -2039,8 +2039,10 @@ function aguardarAudioPronto(id) {
     return new Promise((resolve, reject) => {
         let concluido = false;
 
+        let temporizador;
+
         const limpar = () => {
-            clearTimeout temporizador;
+            window.clearTimeout(temporizador);
             audio.removeEventListener("canplay", pronto);
             audio.removeEventListener("canplaythrough", pronto);
             audio.removeEventListener("error", falhou);
@@ -2068,7 +2070,7 @@ function aguardarAudioPronto(id) {
             new Error("O carregamento do áudio foi interrompido.")
         );
 
-        const clearTimeout = window.setTimeout(() => {
+        temporizador = window.setTimeout(() => {
             terminar(new Error("Tempo limite ao carregar o áudio."));
         }, TIMEOUT_CARREGAMENTO);
 
