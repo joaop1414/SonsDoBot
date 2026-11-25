@@ -2695,6 +2695,7 @@ def pegar_live_id(handle):
     }
 
     encontrados = []
+    candidatos_verificados = set()
 
     for sufixo in ("/live", "/streams", "/videos"):
 
@@ -2724,9 +2725,10 @@ def pegar_live_id(handle):
             for padrao in padroes:
                 ids_pagina.extend(re.findall(padrao, html))
 
-            # Mantém a ordem em que os IDs aparecem no HTML.            for candidato in ids_pagina:
-                if candidato not in encontrados:
-                    encontrados.append(candidato)
+            # Mantém a ordem em que os IDs aparecem no HTML.
+            for video_id_candidato in ids_pagina:
+                if video_id_candidato not in encontrados:
+                    encontrados.append(video_id_candidato)
 
         except Exception as erro:
             print(f"[LIVE] Erro ao consultar {sufixo}: {erro}")
@@ -2734,15 +2736,21 @@ def pegar_live_id(handle):
         # Se /live trouxe um ID válido, não precisamos consultar
         # as páginas de vídeos antigos.
         if sufixo == "/live":
-            for candidato in encontrados:
-                if live_esta_ativa(candidato):
-                    return candidato
+            for video_id_candidato in list(encontrados):
+                if video_id_candidato in candidatos_verificados:
+                    continue
+                candidatos_verificados.add(video_id_candidato)
+                if live_esta_ativa(video_id_candidato):
+                    return video_id_candidato
 
     # Em /streams e /videos podem aparecer vídeos antigos.
-    # Testa os candidatos até encontrar uma transmissão ativa.
-    for candidato in encontrados:
-        if live_esta_ativa(candidato):
-            return candidato
+    # Testa cada ID uma única vez, preservando a ordem encontrada.
+    for video_id_candidato in encontrados:
+        if video_id_candidato in candidatos_verificados:
+            continue
+        candidatos_verificados.add(video_id_candidato)
+        if live_esta_ativa(video_id_candidato):
+            return video_id_candidato
 
     return None
 
