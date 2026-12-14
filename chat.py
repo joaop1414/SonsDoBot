@@ -23,7 +23,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.common.keys import Keys
-from selenium.common.exceptions import TimeoutException
+from selenium.common.exceptions import TimeoutException, ElementClickInterceptedException
 
 
 # ============================================================
@@ -866,6 +866,57 @@ def diagnosticar_envio():
 
 
 # ============================================================
+# FECHAR AVISOS QUE BLOQUEIAM O CHAT DO YOUTUBE
+# ============================================================
+
+def fechar_aviso_moderador():
+
+    try:
+        dialogos = driver.find_elements(
+            By.CSS_SELECTOR,
+            "yt-live-chat-upsell-dialog-renderer"
+        )
+
+        for dialogo in dialogos:
+            try:
+                if not dialogo.is_displayed():
+                    continue
+
+                botao_fechar = dialogo.find_element(
+                    By.CSS_SELECTOR,
+                    "#dismiss-button button[aria-label='Close'], "
+                    "#dismiss-button button"
+                )
+
+                if botao_fechar.is_displayed() and botao_fechar.is_enabled():
+                    try:
+                        botao_fechar.click()
+                    except ElementClickInterceptedException:
+                        driver.execute_script(
+                            "arguments[0].click();",
+                            botao_fechar
+                        )
+
+                    WebDriverWait(
+                        driver,
+                        3,
+                        poll_frequency=0.1
+                    ).until(
+                        lambda navegador: not dialogo.is_displayed()
+                    )
+
+                    print("[CHAT] Aviso de moderador fechado.")
+            except TimeoutException:
+                print("[CHAT] O aviso de moderador não fechou a tempo.")
+            except Exception:
+                # O aviso pode desaparecer sozinho durante a tentativa.
+                continue
+
+    except Exception as erro:
+        print("[CHAT] Não foi possível verificar avisos do chat:", erro)
+
+
+# ============================================================
 # ENVIAR MENSAGEM - OTIMIZADO
 # ============================================================
 
@@ -927,6 +978,10 @@ def enviar_mensagem(mensagem):
                 )
                 campo.send_keys(mensagem)
 
+            # O YouTube pode exibir o aviso de onboarding para moderadores.
+            # Ele fica sobre o chat e intercepta o clique no botão Enviar.
+            fechar_aviso_moderador()
+
             botao = driver.find_element(
                 By.CSS_SELECTOR,
                 "#send-button"
@@ -937,7 +992,28 @@ def enviar_mensagem(mensagem):
                 diagnosticar_envio()
                 return False
 
-            botao.click()
+            try:
+                botao.click()
+            except ElementClickInterceptedException:
+                # O aviso pode aparecer entre a verificação e o clique.
+                fechar_aviso_moderador()
+
+                botao = driver.find_element(
+                    By.CSS_SELECTOR,
+                    "#send-button"
+                )
+
+                WebDriverWait(
+                    driver,
+                    TIMEOUT_ENVIO,
+                    poll_frequency=0.1
+                ).until(
+                    EC.element_to_be_clickable(
+                        (By.CSS_SELECTOR, "#send-button")
+                    )
+                )
+
+                botao.click()
 
             try:
 
