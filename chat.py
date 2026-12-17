@@ -2211,6 +2211,7 @@ def comando_admin_sorteio(argumento, nome_admin):
         return
 
     if acao == "status":
+        with lock_sorteio:
             ativo = sorteio_ativo
             premio = sorteio_premio
             quantidade = len(sorteio_participantes)
