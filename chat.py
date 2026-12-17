@@ -453,17 +453,33 @@ def fixar_mensagem_chat(texto):
 
         # O botão de três pontos fica dentro do renderer da mensagem. Em algumas
         # versões do YouTube o alvo clicável é o div interno que contém o SVG.
+        # O YouTube oculta os três pontos até o mouse passar pela mensagem.
+        driver.execute_script("""
+            const el = arguments[0];
+            el.scrollIntoView({block:'center', inline:'nearest'});
+            const rect = el.getBoundingClientRect();
+            const x = rect.left + Math.min(rect.width / 2, 100);
+            const y = rect.top + rect.height / 2;
+            for (const tipo of ['mousemove','mouseover','mouseenter','pointerover']) {
+                el.dispatchEvent(new MouseEvent(tipo,{bubbles:true,composed:true,view:window,clientX:x,clientY:y}));
+            }
+        """, alvo)
+        time.sleep(0.4)
         menu = None
         seletores_menu = (
             "#menu-button #button", "#menu #button",
             "#menu-button", "#menu yt-icon-button",
             "#menu [role='button']"
         )
-        for seletor in seletores_menu:
-            candidatos = alvo.find_elements(By.CSS_SELECTOR, seletor)
-            menu = next((x for x in candidatos if x.is_displayed()), None)
-            if menu is not None:
-                break
+        limite_hover = time.time() + 2
+        while time.time() < limite_hover and menu is None:
+            for seletor in seletores_menu:
+                candidatos = alvo.find_elements(By.CSS_SELECTOR, seletor)
+                menu = next((x for x in candidatos if x.is_displayed()), None)
+                if menu is not None:
+                    break
+            if menu is None:
+                time.sleep(0.1)
         if menu is None:
             print("[FIXAR] Não encontrei o botão de opções (três pontos) da mensagem.")
             return False
