@@ -407,15 +407,38 @@ def mensagem_pinned_atual():
     return None
 
 
+def clicar_elemento_youtube(elemento):
+    """Clica em elementos Polymer/YouTube mesmo quando o alvo visual é um div interno."""
+    if elemento is None:
+        return False
+    try:
+        driver.execute_script("""
+            const el = arguments[0];
+            const alvo = el.querySelector('#button, .dropdown-trigger, .text-wrapper, yt-formatted-string') || el;
+            alvo.dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
+            alvo.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, composed: true, view: window}));
+            alvo.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, composed: true, view: window}));
+            alvo.click();
+        """, elemento)
+        return True
+    except Exception:
+        try:
+            driver.execute_script("arguments[0].click();", elemento)
+            return True
+        except Exception:
+            return False
+
+
 def fixar_mensagem_chat(texto):
     if not driver:
         return False
     try:
         alvo = None
-        limite = time.time() + 8
+        linhas = [x.strip() for x in texto.splitlines() if len(x.strip()) >= 4]
+        limite = time.time() + 10
         while time.time() < limite and alvo is None:
-            for msg in reversed(driver.find_elements(By.CSS_SELECTOR, "yt-live-chat-text-message-renderer")):
-                linhas = [x.strip() for x in texto.splitlines() if len(x.strip()) >= 4]
+            mensagens = driver.find_elements(By.CSS_SELECTOR, "yt-live-chat-text-message-renderer")
+            for msg in reversed(mensagens):
                 conteudo = msg.text or ""
                 if texto.strip() in conteudo or any(x in conteudo for x in linhas):
                     alvo = msg
@@ -423,21 +446,89 @@ def fixar_mensagem_chat(texto):
             if alvo is None:
                 time.sleep(0.25)
         if alvo is None:
+            print("[FIXAR] Não encontrei a mensagem enviada no chat.")
             return False
-        menu = alvo.find_element(By.CSS_SELECTOR, "#menu button, #menu yt-icon-button")
-        driver.execute_script("arguments[0].click();", menu)
-        time.sleep(0.3)
-        opcoes = driver.find_elements(By.CSS_SELECTOR, "tp-yt-paper-item, ytd-menu-service-item-renderer")
-        opcao = next((x for x in opcoes if x.is_displayed() and "fixar" in normalizar_texto(x.text) and "desafixar" not in normalizar_texto(x.text)), None)
-        if opcao is None:
-            return False
-        driver.execute_script("arguments[0].click();", opcao)
-        time.sleep(0.4)
-        for botao in driver.find_elements(By.CSS_SELECTOR, "yt-confirm-dialog-renderer button, tp-yt-paper-dialog button"):
-            if botao.is_displayed() and any(x in normalizar_texto(botao.text) for x in ("fixar", "substituir", "sim")):
-                driver.execute_script("arguments[0].click();", botao)
+
+        # O botão de três pontos fica dentro do renderer da mensagem. Em algumas
+        # versões do YouTube o alvo clicável é o div interno que contém o SVG.
+        menu = None
+        seletores_menu = (
+            "#menu #button", "#menu yt-icon-button",
+            "#menu [role='button']", "#menu"
+        )
+        for seletor in seletores_menu:
+            candidatos = alvo.find_elements(By.CSS_SELECTOR, seletor)
+            menu = next((x for x in candidatos if x.is_displayed()), None)
+            if menu is not None:
                 break
+        if menu is None:
+            print("[FIXAR] Não encontrei o botão de opções (três pontos) da mensagem.")
+            return False
+        if not clicar_elemento_youtube(menu):
+            print("[FIXAR] Não consegui abrir o menu da mensagem.")
+            return False
         time.sleep(0.5)
+
+        # O menu aberto usa ytd-menu-service-item-renderer. Procuramos o texto
+        # visível exatamente como no HTML informado: .text-wrapper > .title.
+        opcao = None
+        limite_menu = time.time() + 4
+        while time.time() < limite_menu and opcao is None:
+            candidatos = driver.find_elements(By.CSS_SELECTOR,
+                "ytd-menu-service-item-renderer, tp-yt-paper-item")
+            for item in candidatos:
+                if not item.is_displayed():
+                    continue
+                titulo = item.find_elements(By.CSS_SELECTOR,
+                    ".text-wrapper yt-formatted-string.title, .text-wrapper, yt-formatted-string.title")
+                rotulo = " ".join((x.text or "").strip() for x in titulo) or (item.text or "")
+                rotulo = normalizar_texto(rotulo)
+                if "fixar mensagem" in rotulo and "desafixar" not in rotulo:
+                    opcao = item
+                    break
+            if opcao is None:
+                time.sleep(0.2)
+        if opcao is None:
+            print("[FIXAR] O menu abriu, mas a opção 'Fixar mensagem' não apareceu.")
+            return False
+        if not clicar_elemento_youtube(opcao):
+            print("[FIXAR] Não consegui clicar em 'Fixar mensagem'.")
+            return False
+        time.sleep(0.6)
+
+        # Se já havia uma mensagem fixada, o YouTube pode solicitar confirmação.
+        for _ in range(15):
+            dialogos = driver.find_elements(By.CSS_SELECTOR,
+                "yt-confirm-dialog-renderer, tp-yt-paper-dialog, ytd-popup-container")
+            confirmado = False
+            for dialogo in dialogos:
+                if not dialogo.is_displayed():
+                    continue
+                botoes = dialogo.find_elements(By.CSS_SELECTOR,
+                    "button, tp-yt-paper-button, yt-button-shape button")
+                for botao in botoes:
+                    if not botao.is_displayed():
+                        continue
+                    rotulo = normalizar_texto((botao.text or "") + " " + (botao.get_attribute("aria-label") or ""))
+                    if any(p in rotulo for p in ("fixar", "substituir", "confirmar")):
+                        clicar_elemento_youtube(botao)
+                        confirmado = True
+                        break
+                if confirmado:
+                    break
+            if confirmado:
+                time.sleep(0.6)
+                break
+            time.sleep(0.15)
+
+        # Confirmação visual: o texto do banner fixado deve conter parte da mensagem.
+        banner = mensagem_pinned_atual()
+        if banner and any(x in banner for x in linhas):
+            print("[FIXAR] Mensagem fixada e confirmada.")
+            return True
+        # Alguns layouts não expõem o texto do banner ao Selenium; o clique e
+        # a confirmação foram executados, mas registramos a limitação no log.
+        print("[FIXAR] A ação foi enviada; não consegui confirmar o banner fixado.")
         return True
     except Exception as erro:
         print("[FIXAR] Falha ao fixar:", erro)
