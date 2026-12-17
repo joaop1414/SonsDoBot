@@ -408,27 +408,26 @@ def mensagem_pinned_atual():
 
 
 def clicar_elemento_youtube(elemento):
-    """Dispara clique no próprio elemento do YouTube e tenta fallback nativo."""
     if elemento is None:
         return False
     try:
+        driver.execute_script("arguments[0].scrollIntoView({block:'center'});", elemento)
         driver.execute_script("""
             const el = arguments[0];
-            el.scrollIntoView({block: 'center', inline: 'nearest'});
-            for (const tipo of ['pointerover', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
-                const ponteiro = tipo.startsWith('pointer');
-                const Evento = ponteiro ? PointerEvent : MouseEvent;
-                el.dispatchEvent(new Evento(tipo, {bubbles:true, composed:true, view:window, pointerType:'mouse', isPrimary:true, buttons:tipo.endsWith('down') ? 1 : 0}));
+            for (const tipo of ['mouseover','mouseenter','pointerover','pointerenter']) {
+                el.dispatchEvent(new MouseEvent(tipo,{bubbles:true,composed:true,view:window}));
             }
-            if (typeof el.click === 'function') el.click();
         """, elemento)
+        time.sleep(0.3)
+        elemento.click()
         return True
     except Exception as erro:
+        print('[FIXAR] Clique normal falhou:', erro)
         try:
-            elemento.click()
+            driver.execute_script('arguments[0].click();', elemento)
             return True
         except Exception as erro2:
-            print("[FIXAR] Erro no clique:", erro2)
+            print('[FIXAR] Clique JS falhou:', erro2)
             return False
 
 def fixar_mensagem_chat(texto):
@@ -1713,10 +1712,6 @@ def comando_ttsconfirmar(channel_id, nome):
         estatisticas_tts["palavras"] += pedido["palavras"]
         estatisticas_tts["moedas"] += preco
     fila_geracao_tts.put(pedido_geracao)
-    fila_mensagens.put(
-        f"{nome}, solicitação confirmada! Foram reservadas {preco} moedas. "
-        "Estou gerando sua voz pelo Fish Audio gratuito."
-    )
     print(f"[TTS] {nome}: geração enviada à fila do Fish Audio ({FISH_AUDIO_MODEL}).")
 
 
