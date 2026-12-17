@@ -13,6 +13,7 @@ import re
 import unicodedata
 import json
 import logging
+import uuid
 from datetime import datetime, timezone
 
 from flask import Flask, jsonify, Response
@@ -2983,11 +2984,12 @@ def processar_fila_tts():
             if resposta is None or not resposta.ok or not resposta.content:
                 raise RuntimeError("Fish Audio não gerou áudio válido: " + str(ultimo_erro_api or "resposta vazia"))
 
-            audio_base64 = base64.b64encode(resposta.content).decode("ascii")
+            audio_id = uuid.uuid4().hex
+            armazenar_audio_tts(audio_id, resposta.content)
             enviar_tts_overlay({
                 "jogador": pedido["jogador"],
                 "texto": pedido["texto"],
-                "audio_base64": audio_base64,
+                "audio_url": "/tts-audio/" + audio_id,
                 "formato": "audio/mpeg"
             })
 
@@ -3156,7 +3158,7 @@ function conectarWebSocket() {
                     tipo: "tts",
                     jogador: dados.tts.jogador,
                     texto: dados.tts.texto || "",
-                    audio_base64: dados.tts.audio_base64,
+                    audio_url: dados.tts.audio_url,
                     formato: dados.tts.formato || "audio/mpeg"
                 });
                 reproduzirProximo();
@@ -3281,71 +3283,38 @@ async function reproduzirProximo() {
             som.jogador + " usou o TTS\n" + (som.texto || "");
         nomeElemento.style.display = "block";
 
-        let urlAudio = null;
-        let temporizador = null;
-
         try {
-            if (!som.audio_base64) {
-                throw new Error("O áudio recebido está vazio.");
-            }
-
-            const binario = atob(som.audio_base64);
-            const bytes = new Uint8Array(binario.length);
-            for (let i = 0; i < binario.length; i++) {
-                bytes[i] = binario.charCodeAt(i);
-            }
-
-            const blob = new Blob([bytes], {
-                type: som.formato || "audio/mpeg"
-            });
-            urlAudio = URL.createObjectURL(blob);
-
+            if (!som.audio_url) throw new Error('URL local do áudio não recebida.');
+            const urlAudio = new URL(som.audio_url, location.origin).href;
             audio.pause();
-            audio.removeAttribute("src");
+            audio.removeAttribute('src');
             audio.load();
             audio.src = urlAudio;
             audio.load();
-
             await aguardarAudioPronto(id);
-
-            await new Promise(async (resolve, reject) => {
+            if (id !== somAtualId) return;
+            await new Promise((resolve, reject) => {
                 let concluido = false;
                 const terminar = (erro) => {
                     if (concluido) return;
                     concluido = true;
                     window.clearTimeout(temporizador);
-                    audio.removeEventListener("ended", terminou);
-                    audio.removeEventListener("error", erroAudio);
-                    if (erro) reject(erro);
-                    else resolve();
+                    audio.removeEventListener('ended', terminou);
+                    audio.removeEventListener('error', erroAudio);
+                    if (erro) reject(erro); else resolve();
                 };
                 const terminou = () => terminar();
-                const erroAudio = () => terminar(
-                    new Error("O OBS não conseguiu reproduzir o áudio do TTS.")
-                );
-
-                audio.addEventListener("ended", terminou, { once: true });
-                audio.addEventListener("error", erroAudio, { once: true });
-                temporizador = window.setTimeout(
-                    () => terminar(new Error("Tempo limite de reprodução do TTS.")),
-                    90000
-                );
-
-                try {
-                    await audio.play();
-                    console.log("[OBS] TTS iniciado:", som.jogador);
-                } catch (erro) {
-                    terminar(erro);
-                }
+                const erroAudio = () => terminar(new Error('Erro de reprodução do TTS.'));
+                const temporizador = window.setTimeout(() => terminar(new Error('Tempo limite de reprodução do TTS.')), 90000);
+                audio.addEventListener('ended', terminou, {once: true});
+                audio.addEventListener('error', erroAudio, {once: true});
+                audio.play().then(() => console.log('[OBS] TTS iniciado:', som.jogador)).catch(terminar);
             });
         } catch (erro) {
-            console.error("[OBS] Falha ao reproduzir TTS:", erro);
+            console.error('[OBS] Falha ao reproduzir TTS:', erro);
         } finally {
-            if (temporizador) window.clearTimeout(temporizador);
-            if (urlAudio) URL.revokeObjectURL(urlAudio);
             finalizarSom(id);
-        }
-        return;
+        }        return;
     }
 
     nomeElemento.textContent = som.jogador + " tocou " + som.nome;
@@ -3457,6 +3426,30 @@ def websocket_obs(ws):
             except ValueError:
                 pass
 
+
+audios_tts = {}
+lock_audios_tts = threading.Lock()
+
+def armazenar_audio_tts(audio_id, conteudo):
+    agora = time.time()
+    with lock_audios_tts:
+        expirados = [k for k, v in audios_tts.items() if agora - v['criado'] > 300]
+        for k in expirados:
+            audios_tts.pop(k, None)
+        audios_tts[audio_id] = {'conteudo': bytes(conteudo), 'criado': agora}
+        while len(audios_tts) > 20:
+            antigo = min(audios_tts, key=lambda k: audios_tts[k]['criado'])
+            audios_tts.pop(antigo, None)
+
+@app.route('/tts-audio/<audio_id>')
+def api_audio_tts(audio_id):
+    with lock_audios_tts:
+        item = audios_tts.get(audio_id)
+        if item is None or time.time() - item['criado'] > 300:
+            audios_tts.pop(audio_id, None)
+            return Response('Áudio não encontrado ou expirado.', status=404)
+        conteudo = item['conteudo']
+    return Response(conteudo, mimetype='audio/mpeg', headers={'Cache-Control': 'no-store', 'Content-Length': str(len(conteudo))})
 
 def enviar_tts_overlay(pedido):
     mensagem = json.dumps({"tipo": "tts", "tts": pedido}, ensure_ascii=False)
