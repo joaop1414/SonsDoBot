@@ -195,7 +195,14 @@ lock_primeiro_espectador = threading.Lock()
 sorteio_ativo = False
 sorteio_premio = 0
 sorteio_participantes = {}
+sorteio_fim_timestamp = None
+sorteio_mensagem_fixa_anterior = None
+sorteio_mensagem_fixa_atual = None
 lock_sorteio = threading.Lock()
+atividade_live = {}
+comandos_live = {}
+lock_atividade = threading.Lock()
+mensagem_fixa_manual = None
 
 bot_pausado = False
 usuarios_bloqueados_tts = set()
@@ -213,6 +220,259 @@ catalogo_cache = {
     "sons": {},
     "atualizado": 0
 }
+
+
+
+def registrar_atividade(channel_id, nome, mensagem):
+    if not channel_id:
+        return
+    texto = (mensagem or "").strip()
+    agora = int(time.time())
+    comando = texto.split(maxsplit=1)[0].casefold() if texto.startswith("!") else None
+    with lock_atividade:
+        r = atividade_live.setdefault(channel_id, {"nome": nome, "mensagens": 0, "comandos": 0, "tts": 0, "palavras_tts": 0, "entrou_sorteio": False, "transferencias": 0, "jogos": 0, "ultima_atividade": agora, "ultimas_mensagens": []})
+        r["nome"] = nome
+        r["ultima_atividade"] = agora
+        r["mensagens"] += 1
+        if texto and not texto.startswith("!"):
+            r["ultimas_mensagens"].append(texto[:90])
+            r["ultimas_mensagens"] = r["ultimas_mensagens"][-5:]
+        if comando:
+            r["comandos"] += 1
+            comandos_live[comando] = comandos_live.get(comando, 0) + 1
+
+
+def registrar_evento_atividade(channel_id, nome, campo, quantidade=1):
+    if not channel_id:
+        return
+    with lock_atividade:
+        r = atividade_live.setdefault(channel_id, {"nome": nome, "mensagens": 0, "comandos": 0, "tts": 0, "palavras_tts": 0, "entrou_sorteio": False, "transferencias": 0, "jogos": 0, "ultima_atividade": int(time.time()), "ultimas_mensagens": []})
+        r["nome"] = nome
+        r[campo] = True if campo == "entrou_sorteio" else r.get(campo, 0) + quantidade
+        r["ultima_atividade"] = int(time.time())
+
+
+def comando_tapar(channel_id, nome, argumento):
+    if not argumento.strip():
+        enviar_mensagem(f"{nome}, use !tapar usuario.")
+        return
+    alvo = resolver_usuario_chat(argumento.strip())
+    if alvo is None:
+        enviar_mensagem(f"{nome}, não encontrei esse usuário de forma única no chat.")
+        return
+    if alvo[0] == channel_id:
+        enviar_mensagem(f"{nome} tentou se tapar, mas não alcançou.")
+        return
+    registrar_evento_atividade(channel_id, nome, "jogos")
+    enviar_mensagem(f"{nome} deu um tapinha em {alvo[1]}!")
+
+
+def comando_8ball(channel_id, nome, pergunta):
+    if not pergunta.strip():
+        enviar_mensagem(f"{nome}, use !8ball pergunta.")
+        return
+    respostas = ["Com certeza!", "É muito provável.", "Pode apostar que sim.", "Os sinais apontam que sim.", "Talvez.", "Pergunte novamente mais tarde.", "Não conte com isso.", "Minha resposta é não.", "Definitivamente não.", "As chances não parecem boas."]
+    enviar_mensagem(f"{nome}, {random.choice(respostas)}")
+
+
+def comando_ppt(channel_id, nome, escolha):
+    escolha = normalizar_texto(escolha)
+    if escolha not in {"pedra", "papel", "tesoura"}:
+        enviar_mensagem(f"{nome}, use !ppt pedra, !ppt papel ou !ppt tesoura.")
+        return
+    bot = random.choice(["pedra", "papel", "tesoura"])
+    if escolha == bot:
+        resultado = "Empate!"
+    elif (escolha, bot) in {("pedra", "tesoura"), ("papel", "pedra"), ("tesoura", "papel")}:
+        resultado = "Você venceu!"
+    else:
+        resultado = "O bot venceu!"
+    registrar_evento_atividade(channel_id, nome, "jogos")
+    enviar_mensagem(f"{nome}: {escolha} | Bot: {bot}. {resultado}")
+
+
+def comando_topmoedas(nome):
+    try:
+        resp = sessao.get(FIREBASE_URL + "jogadores.json", timeout=TIMEOUT_FIREBASE)
+        resp.raise_for_status()
+        dados = resp.json() or {}
+        ranking = [(ler_int(v, "moedas"), str(v.get("nome") or k)) for k, v in dados.items() if isinstance(v, dict)] if isinstance(dados, dict) else []
+        ranking.sort(key=lambda x: x[0], reverse=True)
+        if not ranking:
+            enviar_mensagem("Ainda não há jogadores no ranking de moedas.")
+            return
+        enviar_mensagem_dividida("Top moedas: " + " | ".join(f"{i}. {n}: {m}" for i, (m, n) in enumerate(ranking[:5], 1)))
+    except Exception as erro:
+        print("[RANKING] Erro:", erro)
+        enviar_mensagem(f"{nome}, não consegui consultar o ranking agora.")
+
+
+def comando_maisativo():
+    with lock_atividade:
+        ranking = sorted(((v["mensagens"], v["nome"]) for v in atividade_live.values()), reverse=True)[:5]
+    if not ranking:
+        enviar_mensagem("Ainda não há atividade registrada nesta live.")
+        return
+    enviar_mensagem_dividida("Mais ativos: " + " | ".join(f"{i}. {n} ({q} mensagens)" for i, (q, n) in enumerate(ranking, 1)))
+
+
+def comando_ttsmaisusado():
+    with lock_atividade:
+        ranking = sorted(((v["tts"], v["nome"]) for v in atividade_live.values() if v["tts"]), reverse=True)[:5]
+    if not ranking:
+        enviar_mensagem("Ninguém usou TTS nesta live ainda.")
+        return
+    enviar_mensagem_dividida("Quem mais usou TTS: " + " | ".join(f"{i}. {n} ({q} usos)" for i, (q, n) in enumerate(ranking, 1)))
+
+
+def comando_comandomaisusado():
+    with lock_atividade:
+        ranking = sorted(comandos_live.items(), key=lambda x: x[1], reverse=True)[:5]
+    if not ranking:
+        enviar_mensagem("Ainda não há comandos registrados nesta live.")
+        return
+    enviar_mensagem("Comandos mais usados: " + " | ".join(f"{c} ({q})" for c, q in ranking))
+
+
+def comando_resumoatividadelive(channel_id, nome, argumento="", is_owner=False):
+    alvo_id, alvo_nome = channel_id, nome
+    if argumento.strip():
+        if not is_owner:
+            enviar_mensagem(f"{nome}, você só pode consultar seu próprio resumo.")
+            return
+        alvo = resolver_usuario_chat(argumento.strip())
+        if alvo is None:
+            enviar_mensagem(f"{nome}, não encontrei esse usuário de forma única no chat.")
+            return
+        alvo_id, alvo_nome = alvo
+    with lock_atividade:
+        d = dict(atividade_live.get(alvo_id, {}))
+        recentes = list(d.get("ultimas_mensagens", []))
+    if not d:
+        enviar_mensagem(f"{alvo_nome}, ainda não tenho atividades registradas nesta live.")
+        return
+    resumo = f"Resumo de {alvo_nome}: {d.get('mensagens', 0)} mensagens, {d.get('comandos', 0)} comandos, {d.get('tts', 0)} usos de TTS ({d.get('palavras_tts', 0)} palavras), {d.get('transferencias', 0)} transferências e {d.get('jogos', 0)} jogos/interações"
+    if d.get("entrou_sorteio"):
+        resumo += ", participou do sorteio"
+    if recentes:
+        resumo += ". Mensagens recentes: " + " / ".join(recentes[-3:])
+    enviar_mensagem_dividida(resumo)
+
+
+def analisar_duracao_sorteio(texto):
+    m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*(s|seg|segundo|segundos|min|m|minuto|minutos|h|hora|horas)\s*", texto.casefold())
+    if not m:
+        return None
+    n = float(m.group(1).replace(",", "."))
+    u = m.group(2)
+    fator = 1 if u in {"s", "seg", "segundo", "segundos"} else (60 if u in {"min", "m", "minuto", "minutos"} else 3600)
+    total = int(n * fator)
+    return total if 1 <= total <= 604800 else None
+
+
+def monitorar_tempo_sorteio(fim):
+    while rodando:
+        with lock_sorteio:
+            if not sorteio_ativo or sorteio_fim_timestamp != fim:
+                return
+        restante = fim - time.time()
+        if restante <= 0:
+            print("[SORTEIO] Tempo esgotado; encerrando automaticamente.")
+            comando_admin_sorteio("encerrar", "Temporizador")
+            return
+        time.sleep(min(1, max(0.1, restante)))
+
+
+def mensagem_pinned_atual():
+    if not driver:
+        return None
+    try:
+        for seletor in ("yt-live-chat-banner-renderer", "yt-live-chat-pinned-message-renderer", "#pinned-message"):
+            for el in driver.find_elements(By.CSS_SELECTOR, seletor):
+                if el.is_displayed() and (el.text or "").strip():
+                    return el.text.strip()
+    except Exception as erro:
+        print("[FIXAR] Não consegui ler mensagem fixada:", erro)
+    return None
+
+
+def fixar_mensagem_chat(texto):
+    if not driver:
+        return False
+    try:
+        alvo = None
+        limite = time.time() + 8
+        while time.time() < limite and alvo is None:
+            for msg in reversed(driver.find_elements(By.CSS_SELECTOR, "yt-live-chat-text-message-renderer")):
+                if texto.strip() in (msg.text or ""):
+                    alvo = msg
+                    break
+            if alvo is None:
+                time.sleep(0.25)
+        if alvo is None:
+            return False
+        menu = alvo.find_element(By.CSS_SELECTOR, "#menu button, #menu yt-icon-button")
+        driver.execute_script("arguments[0].click();", menu)
+        time.sleep(0.3)
+        opcoes = driver.find_elements(By.CSS_SELECTOR, "tp-yt-paper-item, ytd-menu-service-item-renderer")
+        opcao = next((x for x in opcoes if x.is_displayed() and "fixar" in normalizar_texto(x.text)), None)
+        if opcao is None:
+            return False
+        driver.execute_script("arguments[0].click();", opcao)
+        time.sleep(0.4)
+        for botao in driver.find_elements(By.CSS_SELECTOR, "yt-confirm-dialog-renderer button, tp-yt-paper-dialog button"):
+            if botao.is_displayed() and any(x in normalizar_texto(botao.text) for x in ("fixar", "substituir", "sim")):
+                driver.execute_script("arguments[0].click();", botao)
+                break
+        time.sleep(0.5)
+        return True
+    except Exception as erro:
+        print("[FIXAR] Falha ao fixar:", erro)
+        return False
+
+
+def desafixar_mensagem_chat():
+    if not driver:
+        return False
+    try:
+        menus = driver.find_elements(By.CSS_SELECTOR, "yt-live-chat-banner-renderer #menu button, yt-live-chat-banner-renderer #menu yt-icon-button")
+        if not menus:
+            return False
+        driver.execute_script("arguments[0].click();", menus[0])
+        time.sleep(0.25)
+        opcoes = driver.find_elements(By.CSS_SELECTOR, "tp-yt-paper-item, ytd-menu-service-item-renderer")
+        opcao = next((x for x in opcoes if x.is_displayed() and ("desafixar" in normalizar_texto(x.text) or "remover mensagem fixada" in normalizar_texto(x.text))), None)
+        if opcao is None:
+            return False
+        driver.execute_script("arguments[0].click();", opcao)
+        return True
+    except Exception as erro:
+        print("[FIXAR] Falha ao desafixar:", erro)
+        return False
+
+
+def comando_mensagem_fixa(argumento, nome_admin):
+    global mensagem_fixa_manual
+    texto = argumento.strip()
+    if not texto:
+        enviar_mensagem("Uso: !mensagemfixa texto | !mensagemfixa remover")
+        return
+    if normalizar_texto(texto) in {"remover", "limpar", "desafixar"}:
+        if desafixar_mensagem_chat():
+            mensagem_fixa_manual = None
+            enviar_mensagem("Mensagem fixada removida.")
+        else:
+            enviar_mensagem("Não consegui remover a mensagem fixada; verifique as permissões do canal.")
+        return
+    if len(texto) > 180:
+        enviar_mensagem(f"{nome_admin}, a mensagem fixa precisa ter até 180 caracteres.")
+        return
+    if enviar_mensagem(texto):
+        if fixar_mensagem_chat(texto):
+            mensagem_fixa_manual = texto
+            enviar_mensagem("Mensagem fixada no chat.")
+        else:
+            enviar_mensagem("A mensagem foi enviada, mas não consegui fixá-la automaticamente.")
 
 
 # ============================================================
@@ -1152,7 +1412,10 @@ def comando_help(channel_id, nome, is_owner=False):
     )
     if is_owner:
         comandos += (
-            " | ADMIN: !sorteio iniciar MOEDAS/encerrar/sortear/cancelar/status/participantes/adicionar/remover | "
+            " | !8ball pergunta | !ppt pedra/papel/tesoura | !tapar usuario | !topmoedas | "
+        "!transferir usuario quantidade | !maisativo | !ttsmaisusado | !comandomaisusado | "
+        "!resumoatividadelive | ADMIN: !mensagemfixa texto | "
+        "!sorteio iniciar MOEDAS/tempo 5min/encerrar/cancelar/status/participantes/adicionar/remover | "
             "!darmoedas usuario quantidade | !tirarmoedas usuario quantidade | "
             "!botstatus | !botpausar | !botcontinuar | !botanuncio mensagem | "
             "!liveinfo | !maisrico | !gastostts | !usuariosativos | "
@@ -1328,6 +1591,8 @@ def comando_ttsconfirmar(channel_id, nome):
             if channel_id in jogadores:
                 jogadores[channel_id]["moedas"] = novo_saldo
 
+    registrar_evento_atividade(channel_id, nome, "tts")
+    registrar_evento_atividade(channel_id, nome, "palavras_tts", pedido["palavras"])
     pedido_geracao = {
         "channel_id": channel_id,
         "jogador": nome,
@@ -1832,12 +2097,14 @@ def comando_pagar(channel_id, nome, argumento):
                 jogadores[channel_id]["moedas"] = novo_origem
             if destino_id in jogadores:
                 jogadores[destino_id]["moedas"] = novo_destino
-    enviar_mensagem(f"💸 {nome} pagou {quantidade} moedas para {destino.get('nome', alvo_nome)}.")
+    registrar_evento_atividade(channel_id, nome, "transferencias")
+    enviar_mensagem(f"{nome} transferiu {quantidade} moedas para {destino.get('nome', alvo_nome)}.")
 
 
 def comando_dado(channel_id, nome):
     if comando_disponivel(channel_id, ultimo_dado, INTERVALO_COMANDO):
-        enviar_mensagem(f"🎲 {nome} tirou {random.randint(1, 6)} no dado!")
+        registrar_evento_atividade(channel_id, nome, "jogos")
+        enviar_mensagem(f"{nome} tirou {random.randint(1, 6)} no dado!")
 
 
 def comando_somgratis(channel_id, nome):
@@ -2016,6 +2283,9 @@ def preparar_nova_live(video_id):
             LIVE_INICIO_TIMESTAMP = inicio.timestamp()
     except Exception as erro:
         print("[LIVE] Não consegui obter início exato da transmissão:", erro)
+    with lock_atividade:
+        atividade_live.clear()
+        comandos_live.clear()
     print("[LIVE] Início da live registrado.")
 
 
@@ -2063,6 +2333,7 @@ def comando_sorteio(channel_id, nome):
             return
         sorteio_participantes[channel_id] = nome
         quantidade = len(sorteio_participantes)
+    registrar_evento_atividade(channel_id, nome, "entrou_sorteio")
 
     enviar_mensagem(
         f"🎟️ {nome} entrou no sorteio! Participantes: {quantidade}."
@@ -2139,6 +2410,7 @@ def comando_admin_moedas(nome_admin, argumento, adicionar=True):
 
 def comando_admin_sorteio(argumento, nome_admin):
     global sorteio_ativo, sorteio_premio, sorteio_participantes
+    global sorteio_fim_timestamp, sorteio_mensagem_fixa_anterior, sorteio_mensagem_fixa_atual
     partes = argumento.split()
     if not partes:
         enviar_mensagem(
@@ -2147,6 +2419,23 @@ def comando_admin_sorteio(argumento, nome_admin):
         )
         return
     acao = partes[0].casefold()
+    if acao == "tempo":
+        if len(partes) != 2:
+            enviar_mensagem("Uso: !sorteio tempo 30s | 5min | 1h")
+            return
+        duracao = analisar_duracao_sorteio(partes[1])
+        if duracao is None:
+            enviar_mensagem("Tempo inválido. Use segundos (s), minutos (min/m) ou horas (h), até 7 dias.")
+            return
+        with lock_sorteio:
+            if not sorteio_ativo:
+                enviar_mensagem("Inicie um sorteio antes de definir o tempo.")
+                return
+            sorteio_fim_timestamp = time.time() + duracao
+            fim = sorteio_fim_timestamp
+        threading.Thread(target=monitorar_tempo_sorteio, args=(fim,), daemon=True).start()
+        enviar_mensagem(f"Sorteio será encerrado automaticamente em {partes[1]}.")
+        return
     if acao == "iniciar":
         if len(partes) != 2:
             enviar_mensagem("Uso: !sorteio iniciar MOEDAS")
@@ -2165,10 +2454,12 @@ def comando_admin_sorteio(argumento, nome_admin):
             sorteio_ativo = True
             sorteio_premio = premio
             sorteio_participantes = {}
-        enviar_mensagem(
-            f"🎉 SORTEIO ABERTO pelo dono da live! Digite !sorteio para participar. "
-            f"Prêmio: {premio} moedas!"
-        )
+            sorteio_fim_timestamp = None
+            sorteio_mensagem_fixa_anterior = mensagem_pinned_atual()
+            sorteio_mensagem_fixa_atual = f"SORTEIO ABERTO! Digite !sorteio para participar. Prêmio: {premio} moedas!"
+        enviar_mensagem(sorteio_mensagem_fixa_atual)
+        if not fixar_mensagem_chat(sorteio_mensagem_fixa_atual):
+            print("[SORTEIO] Não foi possível fixar automaticamente a mensagem.")
         return
 
     if acao == "participantes":
@@ -2230,9 +2521,16 @@ def comando_admin_sorteio(argumento, nome_admin):
             sorteio_ativo = False
             sorteio_premio = 0
             sorteio_participantes = {}
-        enviar_mensagem(
-            f"🎟️ Sorteio cancelado pelo dono da live. {quantidade} inscrição(ões) removida(s)."
-        )
+            sorteio_fim_timestamp = None
+            anterior = sorteio_mensagem_fixa_anterior
+            sorteio_mensagem_fixa_anterior = None
+            sorteio_mensagem_fixa_atual = None
+        enviar_mensagem(f"Sorteio cancelado pelo dono da live. {quantidade} inscrição(ões) removida(s).")
+        if anterior:
+            if not fixar_mensagem_chat(anterior):
+                print("[SORTEIO] Não foi possível restaurar a mensagem fixada anterior.")
+        else:
+            desafixar_mensagem_chat()
         return
 
     if acao in {"encerrar", "sortear"}:
@@ -2245,6 +2543,10 @@ def comando_admin_sorteio(argumento, nome_admin):
             sorteio_ativo = False
             sorteio_premio = 0
             sorteio_participantes = {}
+            sorteio_fim_timestamp = None
+            anterior = sorteio_mensagem_fixa_anterior
+            sorteio_mensagem_fixa_anterior = None
+            sorteio_mensagem_fixa_atual = None
         if not participantes:
             enviar_mensagem("🎟️ Sorteio encerrado sem participantes.")
             return
@@ -2271,9 +2573,14 @@ def comando_admin_sorteio(argumento, nome_admin):
             )
         else:
             enviar_mensagem(
-                f"🏆 O vencedor do sorteio é {vencedor_nome}! "
+                f"O vencedor do sorteio é {vencedor_nome}! "
                 f"Prêmio: {premio} moedas!"
             )
+        if anterior:
+            if not fixar_mensagem_chat(anterior):
+                print("[SORTEIO] Não foi possível restaurar a mensagem fixada anterior.")
+        else:
+            desafixar_mensagem_chat()
         return
 
     enviar_mensagem(
@@ -3206,6 +3513,7 @@ def processar_eventos_chat():
 
             texto = mensagem.strip()
             comando = texto.lower()
+            registrar_atividade(channel_id, nome, texto)
 
             is_owner = bool(item.get("is_owner", False))
 
@@ -3278,6 +3586,38 @@ def processar_eventos_chat():
             elif comando == "!dado":
                 comando_dado(channel_id, nome)
 
+            elif comando == "!8ball" or comando.startswith("!8ball "):
+                argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                comando_8ball(channel_id, nome, argumento)
+
+            elif comando == "!tapar" or comando.startswith("!tapar "):
+                argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                comando_tapar(channel_id, nome, argumento)
+
+            elif comando == "!ppt" or comando.startswith("!ppt "):
+                argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                comando_ppt(channel_id, nome, argumento)
+
+            elif comando == "!topmoedas":
+                comando_topmoedas(nome)
+
+            elif comando == "!maisativo":
+                comando_maisativo()
+
+            elif comando == "!ttsmaisusado":
+                comando_ttsmaisusado()
+
+            elif comando == "!comandomaisusado":
+                comando_comandomaisusado()
+
+            elif comando == "!resumoatividadelive" or comando.startswith("!resumoatividadelive "):
+                argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                comando_resumoatividadelive(channel_id, nome, argumento, is_owner)
+
+            elif comando == "!transferir" or comando.startswith("!transferir "):
+                argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                comando_pagar(channel_id, nome, argumento)
+
             elif comando == "!tempo":
                 comando_tempo(channel_id, nome)
 
@@ -3303,6 +3643,13 @@ def processar_eventos_chat():
                     enviar_mensagem(f"{nome}, somente o dono da live pode controlar o sorteio.")
                 else:
                     comando_sorteio(channel_id, nome)
+
+            elif comando == "!mensagemfixa" or comando.startswith("!mensagemfixa "):
+                if is_owner:
+                    argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                    comando_mensagem_fixa(argumento, nome)
+                else:
+                    enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
             elif comando in {"!botstatus", "!botpausar", "!botcontinuar"}:
                 if is_owner:
