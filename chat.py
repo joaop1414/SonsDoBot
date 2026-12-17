@@ -89,6 +89,13 @@ DURACAO_SORTE_PESCA = 600
 INTERVALO_COMANDO = 5
 INTERVALO_SOM = 5
 
+# TTS
+PRECO_TTS_POR_PALAVRA = 10
+EXPIRACAO_TTS = 60
+LIMITE_CARACTERES_TTS = 180
+tts_pendentes = {}
+lock_tts = threading.Lock()
+
 # GitHub
 GITHUB_API = (
     "https://api.github.com/repos/"
@@ -129,6 +136,7 @@ sessao = requests.Session()
 
 fila_mensagens = queue.Queue()
 fila_sons = queue.Queue()
+fila_tts = queue.Queue()
 clientes_websocket = []
 lock_websocket = threading.Lock()
 fila_eventos_chat = queue.Queue()
@@ -1105,7 +1113,8 @@ def comando_help(channel_id, nome):
     enviar_mensagem_dividida(
         f"{nome}, comandos: !moedas | !diario | !top | !perfil | !pescar | !caçar | "
         "!trabalhar | !pagar | !dado | !tempo | !sorteio | !loja | !sons | "
-        "!som nome | !somgratis | !inventário | !usar item | !descartar item"
+        "!som nome | !somgratis | !tts texto | !ttsconfirmar | !ttsrecusar | "
+        "!inventário | !usar item | !descartar item"
     )
 
 
@@ -1199,6 +1208,84 @@ def comando_sons(channel_id, nome):
 # ============================================================
 # COMANDO !SOM
 # ============================================================
+
+def comando_tts(channel_id, nome, argumento):
+    texto = (argumento or "").strip()
+    if not texto:
+        enviar_mensagem(f"{nome}, use !tts texto para solicitar a leitura.")
+        return
+    if len(texto) > LIMITE_CARACTERES_TTS:
+        enviar_mensagem(f"{nome}, seu texto passou do limite de {LIMITE_CARACTERES_TTS} caracteres.")
+        return
+
+    quantidade = len(texto.split())
+    preco = quantidade * PRECO_TTS_POR_PALAVRA
+    dados = firebase_buscar_jogador(channel_id)
+    if dados is None:
+        enviar_mensagem(f"{nome}, não consegui consultar seu saldo. Tente novamente.")
+        return
+    saldo = ler_int(dados, "moedas")
+    if saldo < preco:
+        enviar_mensagem(f"{nome}, seu TTS custa {preco} moedas ({quantidade} palavras), mas você tem apenas {saldo}.")
+        return
+
+    with lock_tts:
+        tts_pendentes[channel_id] = {
+            "nome": nome, "texto": texto, "preco": preco,
+            "palavras": quantidade, "expira": time.time() + EXPIRACAO_TTS
+        }
+    enviar_mensagem(
+        f"{nome}, você deseja confirmar? Isso vai te custar {preco} moedas. "
+        "Digite !ttsconfirmar para confirmar e !ttsrecusar para recusar. "
+        f"A confirmação expira em {EXPIRACAO_TTS} segundos."
+    )
+
+
+def comando_ttsconfirmar(channel_id, nome):
+    with lock_tts:
+        pedido = tts_pendentes.get(channel_id)
+        if not pedido:
+            enviar_mensagem(f"{nome}, você não tem nenhuma solicitação de TTS pendente.")
+            return
+        if time.time() > pedido["expira"]:
+            tts_pendentes.pop(channel_id, None)
+            enviar_mensagem(f"{nome}, sua solicitação de TTS expirou. Envie !tts novamente.")
+            return
+        tts_pendentes.pop(channel_id, None)
+
+    with lock_transacoes:
+        dados = firebase_buscar_jogador(channel_id)
+        if dados is None:
+            enviar_mensagem(f"{nome}, não consegui consultar seu saldo. Nenhuma moeda foi cobrada.")
+            return
+        saldo = ler_int(dados, "moedas")
+        preco = pedido["preco"]
+        if saldo < preco:
+            enviar_mensagem(f"{nome}, seu saldo mudou e agora é insuficiente. Você tem {saldo}, mas precisa de {preco} moedas.")
+            return
+        novo_saldo = saldo - preco
+        if not firebase_atualizar_jogador(channel_id, {
+            "nome": nome, "channelId": channel_id, "moedas": novo_saldo
+        }):
+            enviar_mensagem(f"{nome}, não consegui concluir o pagamento. Nenhuma fala foi enviada.")
+            return
+        with lock_jogadores:
+            if channel_id in jogadores:
+                jogadores[channel_id]["moedas"] = novo_saldo
+
+    enviar_tts_overlay({"jogador": nome, "texto": pedido["texto"]})
+    enviar_mensagem(f"{nome}, TTS enviado para reprodução! Foram cobradas {preco} moedas. Saldo: {novo_saldo}.")
+    print(f"[TTS] {nome}: {pedido['palavras']} palavra(s), {preco} moedas. Saldo restante: {novo_saldo}")
+
+
+def comando_ttsrecusar(channel_id, nome):
+    with lock_tts:
+        pedido = tts_pendentes.pop(channel_id, None)
+    if not pedido:
+        enviar_mensagem(f"{nome}, você não tem nenhuma solicitação de TTS pendente.")
+        return
+    enviar_mensagem(f"{nome}, solicitação de TTS cancelada. Nenhuma moeda foi cobrada.")
+
 
 def comando_som(channel_id, nome, argumento):
 
@@ -2093,6 +2180,9 @@ function conectarWebSocket() {
             if (dados.tipo === "som" && dados.som) {
                 filaLocal.push(dados.som);
                 reproduzirProximo();
+            } else if (dados.tipo === "tts" && dados.tts) {
+                filaLocal.push({tipo: "tts", jogador: dados.tts.jogador, texto: dados.tts.texto});
+                reproduzirProximo();
             }
         } catch (erro) {
             console.error("[OBS] Mensagem WebSocket inválida:", erro);
@@ -2209,6 +2299,23 @@ async function reproduzirProximo() {
     reproduzindo = true;
     const id = ++somAtualId;
 
+    if (som.tipo === "tts") {
+        nomeElemento.textContent = som.jogador + " enviou uma mensagem";
+        nomeElemento.style.display = "block";
+        try {
+            await new Promise(resolve => {
+                const fala = new SpeechSynthesisUtterance(som.texto);
+                fala.lang = "pt-BR";
+                fala.onend = resolve;
+                fala.onerror = resolve;
+                speechSynthesis.speak(fala);
+            });
+        } finally {
+            finalizarSom(id);
+        }
+        return;
+    }
+
     nomeElemento.textContent = som.jogador + " tocou " + som.nome;
     nomeElemento.style.display = "block";
 
@@ -2273,24 +2380,35 @@ def websocket_obs(ws):
     with lock_websocket:
         clientes_websocket.append(ws)
 
-        # Entrega os sons que chegaram enquanto o navegador estava offline.
+        # Entrega sons e falas que chegaram enquanto o navegador estava offline.
         while not fila_sons.empty():
             try:
                 pedido = fila_sons.get_nowait()
             except queue.Empty:
                 break
-
             try:
-                ws.send(json.dumps({
-                    "tipo": "som",
-                    "som": pedido
-                }, ensure_ascii=False))
+                ws.send(json.dumps({"tipo": "som", "som": pedido}, ensure_ascii=False))
             except Exception:
                 try:
                     clientes_websocket.remove(ws)
                 except ValueError:
                     pass
                 fila_sons.put(pedido)
+                return
+
+        while not fila_tts.empty():
+            try:
+                pedido_tts = fila_tts.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                ws.send(json.dumps({"tipo": "tts", "tts": pedido_tts}, ensure_ascii=False))
+            except Exception:
+                try:
+                    clientes_websocket.remove(ws)
+                except ValueError:
+                    pass
+                fila_tts.put(pedido_tts)
                 return
 
     try:
@@ -2306,6 +2424,26 @@ def websocket_obs(ws):
                 clientes_websocket.remove(ws)
             except ValueError:
                 pass
+
+
+def enviar_tts_overlay(pedido):
+    mensagem = json.dumps({"tipo": "tts", "tts": pedido}, ensure_ascii=False)
+    enviados = 0
+    desconectados = []
+    with lock_websocket:
+        for cliente in list(clientes_websocket):
+            try:
+                cliente.send(mensagem)
+                enviados += 1
+            except Exception:
+                desconectados.append(cliente)
+        for cliente in desconectados:
+            try:
+                clientes_websocket.remove(cliente)
+            except ValueError:
+                pass
+    if enviados == 0:
+        fila_tts.put(pedido)
 
 
 def enviar_som_overlay(pedido):
@@ -2361,7 +2499,8 @@ def api_status():
 
     return jsonify({
         "servidor": "online",
-        "sons_na_fila": fila_sons.qsize()
+        "sons_na_fila": fila_sons.qsize(),
+        "tts_na_fila": fila_tts.qsize()
     })
 
 
@@ -2476,6 +2615,17 @@ def processar_eventos_chat():
                     channel_id,
                     nome
                 )
+
+            elif comando == "!ttsconfirmar":
+                comando_ttsconfirmar(channel_id, nome)
+
+            elif comando == "!ttsrecusar":
+                comando_ttsrecusar(channel_id, nome)
+
+            elif comando == "!tts" or comando.startswith("!tts "):
+                partes = texto.split(maxsplit=1)
+                argumento = partes[1] if len(partes) > 1 else ""
+                comando_tts(channel_id, nome, argumento)
 
             elif comando == "!moedas":
 
