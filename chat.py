@@ -2521,7 +2521,7 @@ async function reproduzirProximo() {
 
     if (som.tipo === "tts") {
         nomeElemento.textContent =
-            som.jogador + " usou o TTS\\n" + (som.texto || "");
+            som.jogador + " usou o TTS\n" + (som.texto || "");
         nomeElemento.style.display = "block";
 
         let urlAudio = null;
