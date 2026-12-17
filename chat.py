@@ -1,6 +1,7 @@
 
 import os
 import time
+import base64
 import queue
 import threading
 import requests
@@ -89,10 +90,14 @@ DURACAO_SORTE_PESCA = 600
 INTERVALO_COMANDO = 5
 INTERVALO_SOM = 5
 
-# TTS
+# TTS - Fish Audio (somente modelo gratuito)
 PRECO_TTS_POR_PALAVRA = 10
 EXPIRACAO_TTS = 60
 LIMITE_CARACTERES_TTS = 180
+FISH_AUDIO_API_URL = "https://api.fish.audio/v1/tts"
+FISH_AUDIO_MODEL = "s3-pro-free"
+FISH_AUDIO_TIMEOUT = 60
+FISH_API_KEY = os.environ.get("FISH_API_KEY", "").strip()
 tts_pendentes = {}
 lock_tts = threading.Lock()
 
@@ -137,6 +142,7 @@ sessao = requests.Session()
 fila_mensagens = queue.Queue()
 fila_sons = queue.Queue()
 fila_tts = queue.Queue()
+fila_geracao_tts = queue.Queue()
 clientes_websocket = []
 lock_websocket = threading.Lock()
 fila_eventos_chat = queue.Queue()
@@ -1211,6 +1217,9 @@ def comando_sons(channel_id, nome):
 
 def comando_tts(channel_id, nome, argumento):
     texto = (argumento or "").strip()
+    if not FISH_API_KEY:
+        enviar_mensagem(f"{nome}, o TTS está temporariamente indisponível: a chave do Fish Audio não foi configurada no bot.")
+        return
     if not texto:
         enviar_mensagem(f"{nome}, use !tts texto para solicitar a leitura.")
         return
@@ -1242,6 +1251,10 @@ def comando_tts(channel_id, nome, argumento):
 
 
 def comando_ttsconfirmar(channel_id, nome):
+    if not FISH_API_KEY:
+        enviar_mensagem(f"{nome}, o TTS está indisponível porque a chave do Fish Audio não foi configurada.")
+        return
+
     with lock_tts:
         pedido = tts_pendentes.get(channel_id)
         if not pedido:
@@ -1267,15 +1280,25 @@ def comando_ttsconfirmar(channel_id, nome):
         if not firebase_atualizar_jogador(channel_id, {
             "nome": nome, "channelId": channel_id, "moedas": novo_saldo
         }):
-            enviar_mensagem(f"{nome}, não consegui concluir o pagamento. Nenhuma fala foi enviada.")
+            enviar_mensagem(f"{nome}, não consegui concluir o pagamento. Nenhuma moeda foi cobrada.")
             return
         with lock_jogadores:
             if channel_id in jogadores:
                 jogadores[channel_id]["moedas"] = novo_saldo
 
-    enviar_tts_overlay({"jogador": nome, "texto": pedido["texto"]})
-    enviar_mensagem(f"{nome}, TTS enviado para reprodução! Foram cobradas {preco} moedas. Saldo: {novo_saldo}.")
-    print(f"[TTS] {nome}: {pedido['palavras']} palavra(s), {preco} moedas. Saldo restante: {novo_saldo}")
+    pedido_geracao = {
+        "channel_id": channel_id,
+        "jogador": nome,
+        "texto": pedido["texto"],
+        "preco": preco,
+        "palavras": pedido["palavras"]
+    }
+    fila_geracao_tts.put(pedido_geracao)
+    fila_mensagens.put(
+        f"{nome}, solicitação confirmada! Foram reservadas {preco} moedas. "
+        "Estou gerando sua voz pelo Fish Audio gratuito."
+    )
+    print(f"[TTS] {nome}: geração enviada à fila do Fish Audio ({FISH_AUDIO_MODEL}).")
 
 
 def comando_ttsrecusar(channel_id, nome):
@@ -2080,6 +2103,103 @@ def controlar_sorteio_terminal(comando):
 
 
 # ============================================================
+# FISH AUDIO - GERAR VOZ EM SEGUNDO PLANO
+# ============================================================
+
+def processar_fila_tts():
+    print(f"[TTS] Worker Fish Audio iniciado. Modelo: {FISH_AUDIO_MODEL}")
+
+    while rodando or not fila_geracao_tts.empty():
+        try:
+            pedido = fila_geracao_tts.get(timeout=0.3)
+        except queue.Empty:
+            continue
+
+        if pedido is None:
+            fila_geracao_tts.task_done()
+            break
+
+        try:
+            resposta = requests.post(
+                FISH_AUDIO_API_URL,
+                headers={
+                    "Authorization": f"Bearer {FISH_API_KEY}",
+                    "Content-Type": "application/json",
+                    "model": FISH_AUDIO_MODEL
+                },
+                json={
+                    "text": pedido["texto"],
+                    "format": "mp3"
+                },
+                timeout=(10, FISH_AUDIO_TIMEOUT)
+            )
+
+            if not resposta.ok:
+                detalhe = resposta.text[:500].replace("\\n", " ")
+                raise RuntimeError(
+                    f"Fish Audio HTTP {resposta.status_code}: {detalhe}"
+                )
+
+            if not resposta.content:
+                raise RuntimeError("Fish Audio retornou um áudio vazio.")
+
+            audio_base64 = base64.b64encode(resposta.content).decode("ascii")
+            enviar_tts_overlay({
+                "jogador": pedido["jogador"],
+                "audio_base64": audio_base64,
+                "formato": "audio/mpeg"
+            })
+
+            fila_mensagens.put(
+                f"{pedido['jogador']}, sua voz foi gerada e enviada ao OBS!"
+            )
+            print(
+                f"[TTS] Áudio gerado: {pedido['jogador']} "
+                f"({len(resposta.content)} bytes)."
+            )
+
+        except Exception as erro:
+            print(f"[TTS] Falha na geração para {pedido['jogador']}: {erro}")
+            reembolso_ok = False
+
+            with lock_transacoes:
+                dados = firebase_buscar_jogador(pedido["channel_id"])
+                if dados is not None:
+                    saldo_atual = ler_int(dados, "moedas")
+                    saldo_reembolsado = saldo_atual + pedido["preco"]
+                    reembolso_ok = firebase_atualizar_jogador(
+                        pedido["channel_id"],
+                        {
+                            "nome": pedido["jogador"],
+                            "channelId": pedido["channel_id"],
+                            "moedas": saldo_reembolsado
+                        }
+                    )
+                    if reembolso_ok:
+                        with lock_jogadores:
+                            if pedido["channel_id"] in jogadores:
+                                jogadores[pedido["channel_id"]]["moedas"] = saldo_reembolsado
+
+            if reembolso_ok:
+                fila_mensagens.put(
+                    f"{pedido['jogador']}, não consegui gerar seu TTS. "
+                    f"As {pedido['preco']} moedas foram devolvidas."
+                )
+            else:
+                fila_mensagens.put(
+                    f"{pedido['jogador']}, houve um erro ao gerar seu TTS "
+                    "e não consegui confirmar o reembolso automaticamente. Avise o moderador."
+                )
+                print(
+                    f"[TTS] ATENÇÃO: reembolso manual necessário para "
+                    f"{pedido['channel_id']} ({pedido['preco']} moedas)."
+                )
+
+        finally:
+            fila_geracao_tts.task_done()
+
+
+# ============================================================
 # FLASK - PÁGINA DO OBS
 # ============================================================
 
@@ -2181,7 +2301,12 @@ function conectarWebSocket() {
                 filaLocal.push(dados.som);
                 reproduzirProximo();
             } else if (dados.tipo === "tts" && dados.tts) {
-                filaLocal.push({tipo: "tts", jogador: dados.tts.jogador, texto: dados.tts.texto});
+                filaLocal.push({
+                    tipo: "tts",
+                    jogador: dados.tts.jogador,
+                    audio_base64: dados.tts.audio_base64,
+                    formato: dados.tts.formato || "audio/mpeg"
+                });
                 reproduzirProximo();
             }
         } catch (erro) {
@@ -2302,15 +2427,69 @@ async function reproduzirProximo() {
     if (som.tipo === "tts") {
         nomeElemento.textContent = som.jogador + " enviou uma mensagem";
         nomeElemento.style.display = "block";
+
+        let urlAudio = null;
+        let temporizador = null;
+
         try {
-            await new Promise(resolve => {
-                const fala = new SpeechSynthesisUtterance(som.texto);
-                fala.lang = "pt-BR";
-                fala.onend = resolve;
-                fala.onerror = resolve;
-                speechSynthesis.speak(fala);
+            if (!som.audio_base64) {
+                throw new Error("O áudio recebido está vazio.");
+            }
+
+            const binario = atob(som.audio_base64);
+            const bytes = new Uint8Array(binario.length);
+            for (let i = 0; i < binario.length; i++) {
+                bytes[i] = binario.charCodeAt(i);
+            }
+
+            const blob = new Blob([bytes], {
+                type: som.formato || "audio/mpeg"
             });
+            urlAudio = URL.createObjectURL(blob);
+
+            audio.pause();
+            audio.removeAttribute("src");
+            audio.load();
+            audio.src = urlAudio;
+            audio.load();
+
+            await aguardarAudioPronto(id);
+
+            await new Promise(async (resolve, reject) => {
+                let concluido = false;
+                const terminar = (erro) => {
+                    if (concluido) return;
+                    concluido = true;
+                    window.clearTimeout(temporizador);
+                    audio.removeEventListener("ended", terminou);
+                    audio.removeEventListener("error", erroAudio);
+                    if (erro) reject(erro);
+                    else resolve();
+                };
+                const terminou = () => terminar();
+                const erroAudio = () => terminar(
+                    new Error("O OBS não conseguiu reproduzir o áudio do TTS.")
+                );
+
+                audio.addEventListener("ended", terminou, { once: true });
+                audio.addEventListener("error", erroAudio, { once: true });
+                temporizador = window.setTimeout(
+                    () => terminar(new Error("Tempo limite de reprodução do TTS.")),
+                    90000
+                );
+
+                try {
+                    await audio.play();
+                    console.log("[OBS] TTS iniciado:", som.jogador);
+                } catch (erro) {
+                    terminar(erro);
+                }
+            });
+        } catch (erro) {
+            console.error("[OBS] Falha ao reproduzir TTS:", erro);
         } finally {
+            if (temporizador) window.clearTimeout(temporizador);
+            if (urlAudio) URL.revokeObjectURL(urlAudio);
             finalizarSom(id);
         }
         return;
@@ -3155,6 +3334,7 @@ def encerrar():
 
     fila_eventos_chat.put(None)
     fila_recompensas.put(None)
+    fila_geracao_tts.put(None)
 
     print("\n[ENCERRANDO] Finalizando bot...")
 
@@ -3186,6 +3366,8 @@ def main():
     print("[CONFIG] Limite:", LIMITE_RECOMPENSA_HORA, "moedas por jogador/hora")
 
     print("[CONFIG] Perfil:", PERFIL)
+    print("[TTS] Provedor: Fish Audio | Modelo gratuito:", FISH_AUDIO_MODEL)
+    print("[TTS] Chave API:", "configurada" if FISH_API_KEY else "NÃO CONFIGURADA")
 
     try:
 
@@ -3212,6 +3394,12 @@ def main():
         )
 
         thread_recompensas.start()
+
+        thread_tts = threading.Thread(
+            target=processar_fila_tts,
+            daemon=True
+        )
+        thread_tts.start()
 
         thread_terminal = threading.Thread(
             target=receber_mensagens,
