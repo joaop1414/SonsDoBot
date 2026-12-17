@@ -415,7 +415,7 @@ def clicar_elemento_youtube(elemento):
         driver.execute_script("""
             const el = arguments[0];
             el.scrollIntoView({block: 'center', inline: 'nearest'});
-            for (const tipo of ['pointerover', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+            for (const tipo of ['pointerover', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
                 const ponteiro = tipo.startsWith('pointer');
                 const Evento = ponteiro ? PointerEvent : MouseEvent;
                 el.dispatchEvent(new Evento(tipo, {bubbles:true, composed:true, view:window, pointerType:'mouse', isPrimary:true, buttons:tipo.endsWith('down') ? 1 : 0}));
