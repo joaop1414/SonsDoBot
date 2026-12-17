@@ -1131,7 +1131,7 @@ def normalizar_texto(texto):
     return "".join(c for c in texto if not unicodedata.combining(c)).casefold().strip()
 
 
-def comando_help(channel_id, nome):
+def comando_help(channel_id, nome, is_owner=False):
 
     if not comando_disponivel(
         channel_id,
@@ -1140,12 +1140,19 @@ def comando_help(channel_id, nome):
     ):
         return
 
-    enviar_mensagem_dividida(
+    comandos = (
         f"{nome}, comandos: !moedas | !diario | !top | !perfil | !pescar | !caçar | "
         "!trabalhar | !pagar | !dado | !tempo | !sorteio | !loja | !sons | "
         "!som nome | !somgratis | !tts texto | !ttsconfirmar/!ttsyes | !ttsrecusar/!ttsno | "
         "!inventário | !usar item | !descartar item"
     )
+    if is_owner:
+        comandos += (
+            " | ADMIN: !sorteio iniciar MOEDAS | !sorteio encerrar | "
+            "!sorteio cancelar | !sorteio status | "
+            "!darmoedas usuario quantidade | !tirarmoedas usuario quantidade"
+        )
+    enviar_mensagem_dividida(comandos)
 
 
 # ============================================================
@@ -2048,6 +2055,180 @@ def comando_sorteio(channel_id, nome):
     )
 
 
+def resolver_usuario_chat(identificador):
+    alvo = normalizar_texto(str(identificador).lstrip("@"))
+    encontrados = []
+    with lock_jogadores:
+        for channel_id, jogador in jogadores.items():
+            nome = str(jogador.get("nome", ""))
+            if normalizar_texto(nome.lstrip("@")) == alvo:
+                encontrados.append((channel_id, nome))
+    if len(encontrados) == 1:
+        return encontrados[0]
+    return None
+
+
+def comando_admin_moedas(nome_admin, argumento, adicionar=True):
+    partes = argumento.split()
+    verbo = "darmoedas" if adicionar else "tirarmoedas"
+    if len(partes) != 2:
+        enviar_mensagem(
+            f"Uso: !{verbo} usuario quantidade"
+        )
+        return
+    usuario = resolver_usuario_chat(partes[0])
+    if usuario is None:
+        enviar_mensagem(
+            f"{nome_admin}, não encontrei esse usuário de forma única no chat. "
+            "Peça para ele enviar uma mensagem e use o nome exibido."
+        )
+        return
+    try:
+        quantidade = int(partes[1])
+        if quantidade <= 0 or quantidade > 1000000000:
+            raise ValueError
+    except ValueError:
+        enviar_mensagem(f"{nome_admin}, informe uma quantidade positiva de moedas.")
+        return
+
+    channel_id, nome_usuario = usuario
+    with lock_transacoes:
+        dados = firebase_buscar_jogador(channel_id)
+        if dados is None:
+            enviar_mensagem(f"{nome_admin}, não consegui consultar o saldo de {nome_usuario}.")
+            return
+        saldo_atual = ler_int(dados, "moedas")
+        novo_saldo = saldo_atual + quantidade if adicionar else saldo_atual - quantidade
+        if novo_saldo < 0:
+            enviar_mensagem(
+                f"{nome_admin}, {nome_usuario} não tem moedas suficientes. "
+                f"Saldo atual: {saldo_atual}."
+            )
+            return
+        if not firebase_atualizar_jogador(channel_id, {
+            "nome": nome_usuario,
+            "channelId": channel_id,
+            "moedas": novo_saldo
+        }):
+            enviar_mensagem(f"{nome_admin}, não consegui atualizar o saldo de {nome_usuario}.")
+            return
+        with lock_jogadores:
+            if channel_id in jogadores:
+                jogadores[channel_id]["moedas"] = novo_saldo
+
+    acao = "recebeu" if adicionar else "perdeu"
+    enviar_mensagem(
+        f"管理".replace("管理", "") +
+        f"{nome_usuario} {acao} {quantidade} moedas por ação do dono da live. "
+        f"Novo saldo: {novo_saldo}."
+    )
+
+
+def comando_admin_sorteio(argumento, nome_admin):
+    global sorteio_ativo, sorteio_premio, sorteio_participantes
+    partes = argumento.split()
+    if not partes:
+        enviar_mensagem(
+            "Uso: !sorteio iniciar MOEDAS | !sorteio encerrar | "
+            "!sorteio cancelar | !sorteio status"
+        )
+        return
+    acao = partes[0].casefold()
+    if acao == "iniciar":
+        if len(partes) != 2:
+            enviar_mensagem("Uso: !sorteio iniciar MOEDAS")
+            return
+        try:
+            premio = int(partes[1])
+            if premio < 0 or premio > 1000000000:
+                raise ValueError
+        except ValueError:
+            enviar_mensagem("O prêmio precisa ser um número inteiro entre 0 e 1000000000.")
+            return
+        with lock_sorteio:
+            if sorteio_ativo:
+                enviar_mensagem("Já existe um sorteio ativo.")
+                return
+            sorteio_ativo = True
+            sorteio_premio = premio
+            sorteio_participantes = {}
+        enviar_mensagem(
+            f"🎉 SORTEIO ABERTO pelo dono da live! Digite !sorteio para participar. "
+            f"Prêmio: {premio} moedas!"
+        )
+        return
+
+    if acao == "status":
+        with lock_sorteio:
+            ativo = sorteio_ativo
+            premio = sorteio_premio
+            quantidade = len(sorteio_participantes)
+        enviar_mensagem(
+            f"Status do sorteio: {'aberto' if ativo else 'fechado'}. "
+            f"Participantes: {quantidade}. Prêmio: {premio} moedas."
+        )
+        return
+
+    if acao == "cancelar":
+        with lock_sorteio:
+            if not sorteio_ativo:
+                enviar_mensagem("Não há sorteio ativo para cancelar.")
+                return
+            quantidade = len(sorteio_participantes)
+            sorteio_ativo = False
+            sorteio_premio = 0
+            sorteio_participantes = {}
+        enviar_mensagem(
+            f" Sorteio cancelado pelo dono da live. {quantidade} inscrição(ões) removida(s)."
+        )
+        return
+
+    if acao == "encerrar":
+        with lock_sorteio:
+            if not sorteio_ativo:
+                enviar_mensagem("Não há sorteio ativo.")
+                return
+            participantes = list(sorteio_participantes.items())
+            premio = sorteio_premio
+            sorteio_ativo = False
+            sorteio_premio = 0
+            sorteio_participantes = {}
+        if not participantes:
+            enviar_mensagem("🎟️ Sorteio encerrado sem participantes.")
+            return
+        vencedor_id, vencedor_nome = random.choice(participantes)
+        entregue = premio == 0
+        if premio > 0:
+            with lock_transacoes:
+                dados = firebase_buscar_jogador(vencedor_id)
+                if dados is not None:
+                    saldo = ler_int(dados, "moedas") + premio
+                    entregue = firebase_atualizar_jogador(vencedor_id, {
+                        "nome": vencedor_nome,
+                        "channelId": vencedor_id,
+                        "moedas": saldo
+                    })
+                    if entregue:
+                        with lock_jogadores:
+                            if vencedor_id in jogadores:
+                                jogadores[vencedor_id]["moedas"] = saldo
+        if premio > 0 and not entregue:
+            enviar_mensagem(
+                f"🏆 {vencedor_nome} venceu, mas houve um erro ao entregar "
+                f"o prêmio de {premio} moedas. Avise o dono da live."
+            )
+        else:
+            enviar_mensagem(
+                f"🏆 O vencedor do sorteio é {vencedor_nome}! "
+                f"Prêmio: {premio} moedas!"
+            )
+        return
+
+    enviar_mensagem(
+        "Ação inválida. Use !sorteio iniciar MOEDAS, encerrar, cancelar ou status."
+    )
+
+
 def controlar_sorteio_terminal(comando):
     global sorteio_ativo, sorteio_premio, sorteio_participantes
 
@@ -2870,6 +3051,7 @@ def processar_eventos_chat():
             channel_id = item["channel_id"]
             nome = item["nome"]
             mensagem = item["mensagem"]
+            is_owner = bool(item.get("is_owner", False))
 
             premiar_primeiro_espectador(channel_id, nome)
 
@@ -2884,11 +3066,14 @@ def processar_eventos_chat():
             texto = mensagem.strip()
             comando = texto.lower()
 
+            is_owner = bool(item.get("is_owner", False))
+
             if comando == "!help":
 
                 comando_help(
                     channel_id,
-                    nome
+                    nome,
+                    is_owner
                 )
 
             elif comando in {
@@ -2964,8 +3149,28 @@ def processar_eventos_chat():
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                 comando_descartar_item(channel_id, nome, argumento)
 
-            elif comando == "!sorteio":
-                comando_sorteio(channel_id, nome)
+            elif comando == "!sorteio" or comando.startswith("!sorteio "):
+                argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                if argumento and is_owner:
+                    comando_admin_sorteio(argumento, nome)
+                elif argumento:
+                    enviar_mensagem(f"{nome}, somente o dono da live pode controlar o sorteio.")
+                else:
+                    comando_sorteio(channel_id, nome)
+
+            elif comando == "!darmoedas" or comando.startswith("!darmoedas "):
+                if is_owner:
+                    argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                    comando_admin_moedas(nome, argumento, True)
+                else:
+                    enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
+
+            elif comando == "!tirarmoedas" or comando.startswith("!tirarmoedas "):
+                if is_owner:
+                    argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                    comando_admin_moedas(nome, argumento, False)
+                else:
+                    enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
             elif comando == "!loja" or comando.startswith("!loja "):
                 partes = texto.split(maxsplit=1)
@@ -3027,6 +3232,7 @@ def ler_chat(chat):
                 )
 
                 mensagem = item.message
+                is_owner = bool(getattr(item.author, "isChatOwner", False))
 
                 # Ignora completamente as mensagens enviadas pelo próprio bot.
                 # Assim, elas não geram recompensas, comandos ou novos eventos.
@@ -3049,7 +3255,8 @@ def ler_chat(chat):
                 fila_eventos_chat.put({
                     "channel_id": channel_id,
                     "nome": nome,
-                    "mensagem": mensagem
+                    "mensagem": mensagem,
+                    "is_owner": is_owner
                 })
 
             time.sleep(0.05)
