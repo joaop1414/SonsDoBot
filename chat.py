@@ -3336,7 +3336,7 @@ async function reproduzirProximo() {
 
     if (ehTts) {
         nomeElemento.textContent =
-            (som.jogador || "Usuário") + " usou o TTS\n" + (som.texto || "");
+            (som.jogador || "Usuário") + " usou o TTS\\n" + (som.texto || "");
     } else {
         nomeElemento.textContent =
             (som.jogador || "Usuário") + " tocou " + (som.nome || "um som");
