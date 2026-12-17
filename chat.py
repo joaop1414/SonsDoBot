@@ -408,26 +408,28 @@ def mensagem_pinned_atual():
 
 
 def clicar_elemento_youtube(elemento):
-    """Clica em elementos Polymer/YouTube mesmo quando o alvo visual é um div interno."""
+    """Dispara clique no próprio elemento do YouTube e tenta fallback nativo."""
     if elemento is None:
         return False
     try:
         driver.execute_script("""
             const el = arguments[0];
-            const alvo = el.querySelector('#button, .dropdown-trigger, .text-wrapper, yt-formatted-string') || el;
-            alvo.dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
-            alvo.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, composed: true, view: window}));
-            alvo.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, composed: true, view: window}));
-            alvo.click();
+            el.scrollIntoView({block: 'center', inline: 'nearest'});
+            for (const tipo of ['pointerover', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+                const ponteiro = tipo.startsWith('pointer');
+                const Evento = ponteiro ? PointerEvent : MouseEvent;
+                el.dispatchEvent(new Evento(tipo, {bubbles:true, composed:true, view:window, pointerType:'mouse', isPrimary:true, buttons:tipo.endsWith('down') ? 1 : 0}));
+            }
+            if (typeof el.click === 'function') el.click();
         """, elemento)
         return True
-    except Exception:
+    except Exception as erro:
         try:
-            driver.execute_script("arguments[0].click();", elemento)
+            elemento.click()
             return True
-        except Exception:
+        except Exception as erro2:
+            print("[FIXAR] Erro no clique:", erro2)
             return False
-
 
 def fixar_mensagem_chat(texto):
     if not driver:
@@ -453,8 +455,9 @@ def fixar_mensagem_chat(texto):
         # versões do YouTube o alvo clicável é o div interno que contém o SVG.
         menu = None
         seletores_menu = (
-            "#menu #button", "#menu yt-icon-button",
-            "#menu [role='button']", "#menu"
+            "#menu-button #button", "#menu #button",
+            "#menu-button", "#menu yt-icon-button",
+            "#menu [role='button']"
         )
         for seletor in seletores_menu:
             candidatos = alvo.find_elements(By.CSS_SELECTOR, seletor)
@@ -2941,29 +2944,49 @@ def processar_fila_tts():
                 f"reference_id={voz_id}"
             )
 
-            resposta = requests.post(
-                FISH_AUDIO_API_URL,
-                headers={
-                    "Authorization": f"Bearer {FISH_API_KEY}",
-                    "Content-Type": "application/json",
-                    "model": FISH_AUDIO_MODEL
-                },
-                json={
-                    "text": pedido["texto"],
-                    "reference_id": voz_id,
-                    "format": "mp3"
-                },
-                timeout=(10, FISH_AUDIO_TIMEOUT)
-            )
-
-            if not resposta.ok:
-                detalhe = resposta.text[:500].replace("\\n", " ")
-                raise RuntimeError(
-                    f"Fish Audio HTTP {resposta.status_code}: {detalhe}"
-                )
-
-            if not resposta.content:
-                raise RuntimeError("Fish Audio retornou um áudio vazio.")
+            resposta = None
+            ultimo_erro_api = None
+            codigos_repetiveis = {408, 425, 429, 500, 502, 503, 504}
+            for tentativa in range(1, 4):
+                try:
+                    resposta = requests.post(
+                        FISH_AUDIO_API_URL,
+                        headers={
+                            "Authorization": f"Bearer {FISH_API_KEY}",
+                            "Content-Type": "application/json",
+                            "model": FISH_AUDIO_MODEL
+                        },
+                        json={"text": pedido["texto"], "reference_id": voz_id, "format": "mp3"},
+                        timeout=(15, FISH_AUDIO_TIMEOUT)
+                    )
+                    if resposta.status_code in codigos_repetiveis:
+                        detalhe = (resposta.text or "")[:350].replace("\\n", " ")
+                        ultimo_erro_api = RuntimeError(f"HTTP {resposta.status_code}: {detalhe}")
+                        if tentativa < 3:
+                            try:
+                                espera = float(resposta.headers.get("Retry-After", "0"))
+                            except (TypeError, ValueError):
+                                espera = 0
+                            espera = min(15, max(2 ** (tentativa - 1), espera))
+                            print(f"[TTS] Fish Audio HTTP {resposta.status_code}; tentativa {tentativa}/3, aguardando {espera:.1f}s.")
+                            time.sleep(espera)
+                            continue
+                        raise ultimo_erro_api
+                    if not resposta.ok:
+                        detalhe = (resposta.text or "")[:500].replace("\\n", " ")
+                        raise RuntimeError(f"Fish Audio HTTP {resposta.status_code}: {detalhe}")
+                    if not resposta.content:
+                        raise RuntimeError("Fish Audio retornou um áudio vazio.")
+                    break
+                except (requests.Timeout, requests.ConnectionError) as erro_api:
+                    ultimo_erro_api = erro_api
+                    if tentativa >= 3:
+                        raise RuntimeError(f"Falha de conexão/timeout após 3 tentativas: {erro_api}") from erro_api
+                    espera = 2 ** (tentativa - 1)
+                    print(f"[TTS] Falha temporária de conexão ({erro_api}); tentativa {tentativa}/3, aguardando {espera}s.")
+                    time.sleep(espera)
+            if resposta is None or not resposta.ok or not resposta.content:
+                raise RuntimeError("Fish Audio não gerou áudio válido: " + str(ultimo_erro_api or "resposta vazia"))
 
             audio_base64 = base64.b64encode(resposta.content).decode("ascii")
             enviar_tts_overlay({
