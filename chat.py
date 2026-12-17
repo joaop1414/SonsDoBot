@@ -2236,9 +2236,6 @@ def processar_fila_tts():
                 "formato": "audio/mpeg"
             })
 
-            fila_mensagens.put(
-                f"{pedido['jogador']}, sua voz foi gerada e enviada ao OBS!"
-            )
             print(
                 f"[TTS] Áudio gerado: {pedido['jogador']} "
                 f"({len(resposta.content)} bytes)."
@@ -2266,15 +2263,20 @@ def processar_fila_tts():
                             if pedido["channel_id"] in jogadores:
                                 jogadores[pedido["channel_id"]]["moedas"] = saldo_reembolsado
 
+            usuario_mencionado = "@" + str(pedido["jogador"]).lstrip("@")
+
             if reembolso_ok:
                 fila_mensagens.put(
-                    f"{pedido['jogador']}, não consegui gerar seu TTS. "
-                    f"As {pedido['preco']} moedas foram devolvidas."
+                    f"Desculpe, {usuario_mencionado}, mas ocorreu algum erro "
+                    f"no Fish Audio e não conseguimos gerar o áudio, "
+                    f"reembolso de {pedido['preco']} moedas."
                 )
             else:
                 fila_mensagens.put(
-                    f"{pedido['jogador']}, houve um erro ao gerar seu TTS "
-                    "e não consegui confirmar o reembolso automaticamente. Avise o moderador."
+                    f"Desculpe, {usuario_mencionado}, mas ocorreu algum erro "
+                    f"no Fish Audio e não conseguimos gerar o áudio. "
+                    f"Não foi possível confirmar o reembolso de "
+                    f"{pedido['preco']} moedas automaticamente; avise um moderador."
                 )
                 print(
                     f"[TTS] ATENÇÃO: reembolso manual necessário para "
