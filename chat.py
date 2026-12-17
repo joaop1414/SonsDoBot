@@ -2233,6 +2233,7 @@ def processar_fila_tts():
             audio_base64 = base64.b64encode(resposta.content).decode("ascii")
             enviar_tts_overlay({
                 "jogador": pedido["jogador"],
+                "texto": pedido["texto"],
                 "audio_base64": audio_base64,
                 "formato": "audio/mpeg"
             })
@@ -2331,7 +2332,11 @@ html, body {
     font-family: Arial, sans-serif;
     font-size: 26px;
     font-weight: bold;
-    white-space: nowrap;
+    white-space: pre-wrap;
+    max-width: 80%;
+    text-align: center;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
     -webkit-text-stroke: 1.5px #000;
     paint-order: stroke fill;
     text-shadow:
@@ -2393,6 +2398,7 @@ function conectarWebSocket() {
                 filaLocal.push({
                     tipo: "tts",
                     jogador: dados.tts.jogador,
+                    texto: dados.tts.texto || "",
                     audio_base64: dados.tts.audio_base64,
                     formato: dados.tts.formato || "audio/mpeg"
                 });
@@ -2514,7 +2520,8 @@ async function reproduzirProximo() {
     const id = ++somAtualId;
 
     if (som.tipo === "tts") {
-        nomeElemento.textContent = som.jogador + " enviou uma mensagem";
+        nomeElemento.textContent =
+            som.jogador + " usou o TTS\\n" + (som.texto || "");
         nomeElemento.style.display = "block";
 
         let urlAudio = null;
