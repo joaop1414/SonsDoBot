@@ -127,9 +127,9 @@ tts_pendentes = {}
 lock_tts = threading.Lock()
 
 # GitHub
-GITHUB_API = (
-    "https://api.github.com/repos/"
-    "joaop1414/SonsDoBot/contents"
+CATALOGO_SONS_URL = (
+    "https://raw.githubusercontent.com/"
+    "joaop1414/SonsDoBot/main/catalogo_sons.json"
 )
 
 INTERVALO_CACHE_SONS = 300
@@ -983,29 +983,22 @@ def carregar_catalogo(forcar=False):
             # Os preços agora vêm do Firebase.
             precos = carregar_precos_firebase()
 
-            # O GitHub continua sendo usado somente para localizar
-            # e obter os arquivos de áudio.
+            # Catálogo JSON estático no raw.githubusercontent.com.
+            # Não consome a cota da API REST do GitHub.
             resposta = sessao.get(
-                GITHUB_API,
-                headers={
-                    "User-Agent": "YouTubeChatBot"
-                },
+                CATALOGO_SONS_URL,
+                headers={"Cache-Control": "no-cache"},
                 timeout=TIMEOUT_FIREBASE
             )
-
             resposta.raise_for_status()
-
             arquivos = resposta.json()
 
             if not isinstance(arquivos, list):
-                raise ValueError("Resposta inválida do GitHub.")
+                raise ValueError("Catálogo de sons inválido.")
 
             novo_catalogo = {}
 
             for item in arquivos:
-
-                if item.get("type") != "file":
-                    continue
 
                 nome_arquivo = item.get("name", "")
                 nome_lower = nome_arquivo.lower()
