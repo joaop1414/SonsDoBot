@@ -2118,7 +2118,6 @@ def comando_admin_moedas(nome_admin, argumento, adicionar=True):
 
     acao = "recebeu" if adicionar else "perdeu"
     enviar_mensagem(
-        f"管理".replace("管理", "") +
         f"{nome_usuario} {acao} {quantidade} moedas por ação do dono da live. "
         f"Novo saldo: {novo_saldo}."
     )
@@ -2179,7 +2178,7 @@ def comando_admin_sorteio(argumento, nome_admin):
             sorteio_premio = 0
             sorteio_participantes = {}
         enviar_mensagem(
-            f" Sorteio cancelado pelo dono da live. {quantidade} inscrição(ões) removida(s)."
+            f"🎟️ Sorteio cancelado pelo dono da live. {quantidade} inscrição(ões) removida(s)."
         )
         return
 
