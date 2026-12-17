@@ -197,6 +197,10 @@ sorteio_premio = 0
 sorteio_participantes = {}
 lock_sorteio = threading.Lock()
 
+bot_pausado = False
+usuarios_bloqueados_tts = set()
+estatisticas_tts = {"pedidos": 0, "gerados": 0, "falhas": 0, "palavras": 0, "moedas": 0}
+
 lock_jogadores = threading.Lock()
 lock_transacoes = threading.Lock()
 lock_envio = threading.Lock()
@@ -1148,9 +1152,11 @@ def comando_help(channel_id, nome, is_owner=False):
     )
     if is_owner:
         comandos += (
-            " | ADMIN: !sorteio iniciar MOEDAS | !sorteio encerrar | "
-            "!sorteio cancelar | !sorteio status | "
-            "!darmoedas usuario quantidade | !tirarmoedas usuario quantidade"
+            " | ADMIN: !sorteio iniciar MOEDAS/encerrar/sortear/cancelar/status/participantes/adicionar/remover | "
+            "!darmoedas usuario quantidade | !tirarmoedas usuario quantidade | "
+            "!botstatus | !botpausar | !botcontinuar | !botanuncio mensagem | "
+            "!liveinfo | !maisrico | !gastostts | !usuariosativos | "
+            "!bloqueartts usuario | !desbloqueartts usuario"
         )
     enviar_mensagem_dividida(comandos)
 
@@ -1254,6 +1260,10 @@ def comando_tts(channel_id, nome, argumento):
     if not texto:
         enviar_mensagem(f"{nome}, use !tts texto para solicitar a leitura.")
         return
+    with lock_tts:
+        if channel_id in usuarios_bloqueados_tts:
+            enviar_mensagem(f"{nome}, o uso do TTS está bloqueado para sua conta nesta live.")
+            return
     if len(texto) > LIMITE_CARACTERES_TTS:
         enviar_mensagem(f"{nome}, seu texto passou do limite de {LIMITE_CARACTERES_TTS} caracteres.")
         return
@@ -1325,6 +1335,10 @@ def comando_ttsconfirmar(channel_id, nome):
         "preco": preco,
         "palavras": pedido["palavras"]
     }
+    with lock_tts:
+        estatisticas_tts["pedidos"] += 1
+        estatisticas_tts["palavras"] += pedido["palavras"]
+        estatisticas_tts["moedas"] += preco
     fila_geracao_tts.put(pedido_geracao)
     fila_mensagens.put(
         f"{nome}, solicitação confirmada! Foram reservadas {preco} moedas. "
@@ -2157,8 +2171,46 @@ def comando_admin_sorteio(argumento, nome_admin):
         )
         return
 
-    if acao == "status":
+    if acao == "participantes":
         with lock_sorteio:
+            lista = list(sorteio_participantes.values())
+            ativo = sorteio_ativo
+        if not ativo:
+            enviar_mensagem("Não há sorteio ativo no momento.")
+        elif not lista:
+            enviar_mensagem("O sorteio ainda não tem participantes.")
+        else:
+            enviar_mensagem_dividida("Participantes: " + ", ".join(lista))
+        return
+
+    if acao in {"adicionar", "remover"}:
+        if len(partes) < 2:
+            enviar_mensagem(f"Uso: !sorteio {acao} usuario")
+            return
+        usuario = resolver_usuario_chat(" ".join(partes[1:]))
+        if usuario is None:
+            enviar_mensagem("Não encontrei esse usuário de forma única no chat.")
+            return
+        channel_id, nome_usuario = usuario
+        with lock_sorteio:
+            if not sorteio_ativo:
+                enviar_mensagem("Não há sorteio ativo no momento.")
+                return
+            if acao == "adicionar":
+                if channel_id in sorteio_participantes:
+                    enviar_mensagem(f"{nome_usuario} já está participando.")
+                    return
+                sorteio_participantes[channel_id] = nome_usuario
+            else:
+                if channel_id not in sorteio_participantes:
+                    enviar_mensagem(f"{nome_usuario} não está participando.")
+                    return
+                sorteio_participantes.pop(channel_id, None)
+            total = len(sorteio_participantes)
+        enviar_mensagem(f"{nome_usuario} {'adicionado ao' if acao == 'adicionar' else 'removido do'} sorteio. Participantes: {total}.")
+        return
+
+    if acao == "status":
             ativo = sorteio_ativo
             premio = sorteio_premio
             quantidade = len(sorteio_participantes)
@@ -2182,7 +2234,7 @@ def comando_admin_sorteio(argumento, nome_admin):
         )
         return
 
-    if acao == "encerrar":
+    if acao in {"encerrar", "sortear"}:
         with lock_sorteio:
             if not sorteio_ativo:
                 enviar_mensagem("Não há sorteio ativo.")
@@ -2224,8 +2276,93 @@ def comando_admin_sorteio(argumento, nome_admin):
         return
 
     enviar_mensagem(
-        "Ação inválida. Use !sorteio iniciar MOEDAS, encerrar, cancelar ou status."
+        "Ação inválida. Use iniciar MOEDAS, encerrar/sortear, cancelar, status, participantes, adicionar usuario ou remover usuario."
     )
+
+
+
+def comando_admin_controle(argumento, nome_admin):
+    global bot_pausado
+    partes = argumento.split(maxsplit=1)
+    acao = partes[0].casefold() if partes else ""
+    if acao == "status":
+        with lock_sorteio:
+            sorteio_status = "aberto" if sorteio_ativo else "fechado"
+            participantes = len(sorteio_participantes)
+            premio = sorteio_premio
+        with lock_tts:
+            pendentes = len(tts_pendentes)
+            bloqueados = len(usuarios_bloqueados_tts)
+        enviar_mensagem(f"BOT: {'pausado' if bot_pausado else 'ativo'} | Sorteio: {sorteio_status} ({participantes} participantes, prêmio {premio}) | Fila TTS: {fila_geracao_tts.qsize()} | TTS pendentes: {pendentes} | Contas bloqueadas: {bloqueados}.")
+    elif acao == "pausar":
+        bot_pausado = True
+        enviar_mensagem("Bot pausado. O dono ainda pode usar comandos administrativos.")
+    elif acao == "continuar":
+        bot_pausado = False
+        enviar_mensagem("Bot retomado.")
+    elif acao == "anuncio":
+        mensagem = partes[1].strip() if len(partes) > 1 else ""
+        enviar_mensagem_dividida("Anúncio: " + mensagem) if mensagem else enviar_mensagem("Uso: !botanuncio mensagem")
+    else:
+        enviar_mensagem("Use !botstatus, !botpausar, !botcontinuar ou !botanuncio mensagem.")
+
+
+def comando_admin_estatisticas(acao, nome_admin):
+    if acao == "liveinfo":
+        if LIVE_INICIO_TIMESTAMP:
+            duracao = max(0, int(time.time() - LIVE_INICIO_TIMESTAMP))
+            horas, resto = divmod(duracao, 3600)
+            minutos, segundos = divmod(resto, 60)
+            tempo = f"{horas}h {minutos}min" if horas else f"{minutos}min {segundos}s"
+        else:
+            tempo = "indisponível"
+        enviar_mensagem(f"Live {LIVE_ID or 'não identificada'} | Duração: {tempo} | Jogadores carregados nesta sessão: {len(jogadores)}.")
+    elif acao == "usuariosativos":
+        with lock_jogadores:
+            quantidade = len(jogadores)
+        enviar_mensagem(f"Há {quantidade} usuário(s) carregado(s) na memória nesta sessão.")
+    elif acao == "gastostts":
+        with lock_tts:
+            dados = dict(estatisticas_tts)
+        enviar_mensagem(f"TTS nesta execução: {dados['pedidos']} pedido(s), {dados['gerados']} áudio(s), {dados['falhas']} falha(s), {dados['palavras']} palavra(s) e {dados['moedas']} moedas cobradas antes de eventuais reembolsos.")
+    elif acao == "maisrico":
+        try:
+            resposta = sessao.get(FIREBASE_URL + "jogadores.json", timeout=TIMEOUT_FIREBASE)
+            resposta.raise_for_status()
+            registros = resposta.json() or {}
+            if not isinstance(registros, dict):
+                raise ValueError("formato inválido")
+            ranking = []
+            for channel_id, dados in registros.items():
+                if isinstance(dados, dict):
+                    ranking.append((ler_int(dados, "moedas"), str(dados.get("nome") or channel_id)))
+            ranking.sort(key=lambda item: item[0], reverse=True)
+            if ranking:
+                linhas = [f"{i}. {nome}: {saldo} moedas" for i, (saldo, nome) in enumerate(ranking[:5], 1)]
+                enviar_mensagem_dividida("Mais ricos: " + " | ".join(linhas))
+            else:
+                enviar_mensagem("Ainda não há jogadores registrados na economia.")
+        except Exception as erro:
+            print("[ADMIN] Erro ao consultar ranking:", erro)
+            enviar_mensagem(f"{nome_admin}, não consegui consultar o ranking no Firebase.")
+
+
+def comando_admin_tts(argumento, nome_admin, bloquear=True):
+    verbo = "bloqueartts" if bloquear else "desbloqueartts"
+    if not argumento.strip():
+        enviar_mensagem(f"Uso: !{verbo} usuario")
+        return
+    usuario = resolver_usuario_chat(argumento.strip())
+    if usuario is None:
+        enviar_mensagem(f"{nome_admin}, não encontrei esse usuário de forma única no chat. Peça para ele enviar uma mensagem e use o nome exibido.")
+        return
+    channel_id, nome_usuario = usuario
+    with lock_tts:
+        if bloquear:
+            usuarios_bloqueados_tts.add(channel_id)
+        else:
+            usuarios_bloqueados_tts.discard(channel_id)
+    enviar_mensagem(f"{nome_usuario} foi {'bloqueado' if bloquear else 'desbloqueado'} para usar o TTS nesta execução.")
 
 
 def controlar_sorteio_terminal(comando):
@@ -2418,12 +2555,16 @@ def processar_fila_tts():
                 "formato": "audio/mpeg"
             })
 
+            with lock_tts:
+                estatisticas_tts["gerados"] += 1
             print(
                 f"[TTS] Áudio gerado: {pedido['jogador']} "
                 f"({len(resposta.content)} bytes)."
             )
 
         except Exception as erro:
+            with lock_tts:
+                estatisticas_tts["falhas"] += 1
             print(f"[TTS] Falha na geração para {pedido['jogador']}: {erro}")
             reembolso_ok = False
 
@@ -3067,6 +3208,11 @@ def processar_eventos_chat():
 
             is_owner = bool(item.get("is_owner", False))
 
+            if bot_pausado and not is_owner:
+                if texto.startswith("!"):
+                    enviar_mensagem(f"{nome}, o bot está pausado pelo dono da live.")
+                continue
+
             if comando == "!help":
 
                 comando_help(
@@ -3156,6 +3302,39 @@ def processar_eventos_chat():
                     enviar_mensagem(f"{nome}, somente o dono da live pode controlar o sorteio.")
                 else:
                     comando_sorteio(channel_id, nome)
+
+            elif comando in {"!botstatus", "!botpausar", "!botcontinuar"}:
+                if is_owner:
+                    comando_admin_controle(comando[4:], nome)
+                else:
+                    enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
+
+            elif comando == "!botanuncio" or comando.startswith("!botanuncio "):
+                if is_owner:
+                    argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                    comando_admin_controle("anuncio " + argumento, nome)
+                else:
+                    enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
+
+            elif comando in {"!liveinfo", "!maisrico", "!gastostts", "!usuariosativos"}:
+                if is_owner:
+                    comando_admin_estatisticas(comando[1:], nome)
+                else:
+                    enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
+
+            elif comando == "!bloqueartts" or comando.startswith("!bloqueartts "):
+                if is_owner:
+                    argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                    comando_admin_tts(argumento, nome, True)
+                else:
+                    enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
+
+            elif comando == "!desbloqueartts" or comando.startswith("!desbloqueartts "):
+                if is_owner:
+                    argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
+                    comando_admin_tts(argumento, nome, False)
+                else:
+                    enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
             elif comando == "!darmoedas" or comando.startswith("!darmoedas "):
                 if is_owner:
