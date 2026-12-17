@@ -389,8 +389,19 @@ def mensagem_pinned_atual():
     try:
         for seletor in ("yt-live-chat-banner-renderer", "yt-live-chat-pinned-message-renderer", "#pinned-message"):
             for el in driver.find_elements(By.CSS_SELECTOR, seletor):
-                if el.is_displayed() and (el.text or "").strip():
-                    return el.text.strip()
+                if not el.is_displayed():
+                    continue
+                texto = driver.execute_script("""
+                    const raiz = arguments[0];
+                    for (const seletor of ['#message', '#content', '#text', 'yt-formatted-string']) {
+                        const item = raiz.querySelector(seletor);
+                        if (item && item.innerText && item.innerText.trim()) return item.innerText.trim();
+                    }
+                    return raiz.innerText || '';
+                """, el)
+                linhas = [x.strip() for x in str(texto or "").splitlines() if len(x.strip()) >= 4]
+                if linhas:
+                    return max(linhas, key=len)
     except Exception as erro:
         print("[FIXAR] Não consegui ler mensagem fixada:", erro)
     return None
@@ -404,7 +415,9 @@ def fixar_mensagem_chat(texto):
         limite = time.time() + 8
         while time.time() < limite and alvo is None:
             for msg in reversed(driver.find_elements(By.CSS_SELECTOR, "yt-live-chat-text-message-renderer")):
-                if texto.strip() in (msg.text or ""):
+                linhas = [x.strip() for x in texto.splitlines() if len(x.strip()) >= 4]
+                conteudo = msg.text or ""
+                if texto.strip() in conteudo or any(x in conteudo for x in linhas):
                     alvo = msg
                     break
             if alvo is None:
@@ -415,7 +428,7 @@ def fixar_mensagem_chat(texto):
         driver.execute_script("arguments[0].click();", menu)
         time.sleep(0.3)
         opcoes = driver.find_elements(By.CSS_SELECTOR, "tp-yt-paper-item, ytd-menu-service-item-renderer")
-        opcao = next((x for x in opcoes if x.is_displayed() and "fixar" in normalizar_texto(x.text)), None)
+        opcao = next((x for x in opcoes if x.is_displayed() and "fixar" in normalizar_texto(x.text) and "desafixar" not in normalizar_texto(x.text)), None)
         if opcao is None:
             return False
         driver.execute_script("arguments[0].click();", opcao)
@@ -1405,10 +1418,11 @@ def comando_help(channel_id, nome, is_owner=False):
         return
 
     comandos = (
-        f"{nome}, comandos: !moedas | !diario | !top | !perfil | !pescar | !caçar | "
-        "!trabalhar | !pagar | !dado | !tempo | !sorteio | !loja | !sons | "
-        "!som nome | !somgratis | !tts texto | !ttsconfirmar/!ttsyes | !ttsrecusar/!ttsno | "
-        "!inventário | !usar item | !descartar item"
+        f"{nome}, comandos: !moedas | !diario | !top | !topmoedas | !perfil | !pescar | !caçar | "
+        "!trabalhar | !pagar/!transferir | !dado | !8ball pergunta | !ppt pedra/papel/tesoura | "
+        "!tapar usuario | !maisativo | !ttsmaisusado | !comandomaisusado | "
+        "!resumoatividadelive | !tempo | !sorteio | !loja | !sons | !som nome | !somgratis | "
+        "!tts texto | !ttsconfirmar/!ttsyes | !ttsrecusar/!ttsno | !inventário | !usar item | !descartar item"
     )
     if is_owner:
         comandos += (
@@ -2414,7 +2428,7 @@ def comando_admin_sorteio(argumento, nome_admin):
     partes = argumento.split()
     if not partes:
         enviar_mensagem(
-            "Uso: !sorteio iniciar MOEDAS | !sorteio encerrar | "
+            "Uso: !sorteio iniciar MOEDAS | !sorteio tempo 5min | !sorteio encerrar | "
             "!sorteio cancelar | !sorteio status"
         )
         return
@@ -2548,7 +2562,12 @@ def comando_admin_sorteio(argumento, nome_admin):
             sorteio_mensagem_fixa_anterior = None
             sorteio_mensagem_fixa_atual = None
         if not participantes:
-            enviar_mensagem("🎟️ Sorteio encerrado sem participantes.")
+            enviar_mensagem("Sorteio encerrado sem participantes.")
+            if anterior:
+                if not fixar_mensagem_chat(anterior):
+                    print("[SORTEIO] Não foi possível restaurar a mensagem fixada anterior.")
+            else:
+                desafixar_mensagem_chat()
             return
         vencedor_id, vencedor_nome = random.choice(participantes)
         entregue = premio == 0
