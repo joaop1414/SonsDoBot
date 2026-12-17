@@ -98,6 +98,30 @@ FISH_AUDIO_API_URL = "https://api.fish.audio/v1/tts"
 FISH_AUDIO_MODEL = "s3-pro-free"
 FISH_AUDIO_TIMEOUT = 60
 FISH_API_KEY = os.environ.get("FISH_API_KEY", "").strip()
+
+# Catálogo de vozes escolhido pelo usuário.
+VOZES_TTS = {
+    "pt": [
+        "4b02d057165c4798b0ceba194b765e90",
+        "a4c03cb5d4b344c797c8db25e87606dc",
+        "eb81775a43bc469dafda02de59d13cb7",
+        "ecb37eaae11944719577bf7d3877eebd",
+        "8301da3c6de141a188eb4b18a9adb787",
+        "befa4b55cf55459a89c56dab73bbe8b0",
+        "65ce08eac21b46bd8c9c29ab96b6f55a",
+        "39ba7b1ab5d44e5dab4ab09d6a0354ad",
+        "0ffee1af32254090b3630823baade12b"
+    ],
+    "en": [
+        "933563129e564b19a115bedd57b7406a",
+        "c4b91a220f7543a885b8a23744fa711b",
+        "0d472141c45549ff993bb70198a3a89e",
+        "705690224f264386b87fb598083ab022"
+    ]
+}
+ultimo_reference_id = None
+lock_vozes_tts = threading.Lock()
+
 tts_pendentes = {}
 lock_tts = threading.Lock()
 
@@ -2103,6 +2127,61 @@ def controlar_sorteio_terminal(comando):
 
 
 # ============================================================
+# SELEÇÃO DE VOZES DO FISH AUDIO
+# ============================================================
+
+def detectar_idioma_tts(texto):
+    """Detecta de forma simples se o texto parece português ou inglês."""
+    palavras = re.findall(r"[a-zá-ú]+", (texto or "").casefold())
+
+    marcadores_pt = {
+        "a", "ao", "aos", "as", "com", "como", "da", "das", "de",
+        "do", "dos", "e", "é", "em", "eu", "foi", "isso", "mais",
+        "mas", "meu", "minha", "não", "nao", "no", "nos", "o", "os",
+        "para", "por", "que", "se", "sou", "sua", "um", "uma", "você",
+        "voce", "vocês", "voces", "está", "esta", "obrigado", "obrigada"
+    }
+    marcadores_en = {
+        "a", "about", "am", "and", "are", "be", "but", "can", "do",
+        "for", "from", "good", "have", "hello", "how", "i", "i'm",
+        "im", "in", "is", "it", "my", "of", "on", "or", "please",
+        "that", "the", "this", "to", "was", "we", "what", "when",
+        "with", "you", "your", "thanks", "thank"
+    }
+
+    pontuacao_pt = sum(p in marcadores_pt for p in palavras)
+    pontuacao_en = sum(p in marcadores_en for p in palavras)
+
+    # Caracteres acentuados são um indício adicional de português.
+    if re.search(r"[ãõçáéíóúâêô]", (texto or "").casefold()):
+        pontuacao_pt += 2
+
+    # Em caso de empate ou texto curto/ambíguo, usa português,
+    # que é o idioma padrão do canal.
+    return "en" if pontuacao_en > pontuacao_pt else "pt"
+
+
+def selecionar_voz_tts(texto):
+    global ultimo_reference_id
+
+    idioma = detectar_idioma_tts(texto)
+    catalogo = VOZES_TTS[idioma]
+
+    with lock_vozes_tts:
+        opcoes = [
+            voz for voz in catalogo
+            if voz != ultimo_reference_id
+        ]
+        if not opcoes:
+            opcoes = catalogo
+
+        voz = random.choice(opcoes)
+        ultimo_reference_id = voz
+
+    return idioma, voz
+
+
+# ============================================================
 # FISH AUDIO - GERAR VOZ EM SEGUNDO PLANO
 # ============================================================
 
@@ -2120,6 +2199,12 @@ def processar_fila_tts():
             break
 
         try:
+            idioma_tts, voz_id = selecionar_voz_tts(pedido["texto"])
+            print(
+                f"[TTS] Voz selecionada: idioma={idioma_tts}, "
+                f"reference_id={voz_id}"
+            )
+
             resposta = requests.post(
                 FISH_AUDIO_API_URL,
                 headers={
@@ -2129,6 +2214,7 @@ def processar_fila_tts():
                 },
                 json={
                     "text": pedido["texto"],
+                    "reference_id": voz_id,
                     "format": "mp3"
                 },
                 timeout=(10, FISH_AUDIO_TIMEOUT)
