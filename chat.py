@@ -1019,7 +1019,7 @@ def carregar_catalogo(forcar=False):
                     )
                     continue
 
-                url = item.get("download_url")
+                url = item.get("url")
 
                 if not url:
                     continue
