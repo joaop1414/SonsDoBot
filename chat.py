@@ -1143,7 +1143,7 @@ def comando_help(channel_id, nome):
     enviar_mensagem_dividida(
         f"{nome}, comandos: !moedas | !diario | !top | !perfil | !pescar | !caçar | "
         "!trabalhar | !pagar | !dado | !tempo | !sorteio | !loja | !sons | "
-        "!som nome | !somgratis | !tts texto | !ttsconfirmar | !ttsrecusar | "
+        "!som nome | !somgratis | !tts texto | !ttsconfirmar/!ttsyes | !ttsrecusar/!ttsno | "
         "!inventário | !usar item | !descartar item"
     )
 
@@ -1269,7 +1269,8 @@ def comando_tts(channel_id, nome, argumento):
         }
     enviar_mensagem(
         f"{nome}, você deseja confirmar? Isso vai te custar {preco} moedas. "
-        "Digite !ttsconfirmar para confirmar e !ttsrecusar para recusar. "
+        "Confirme: !ttsconfirmar, !ttsconfirm, !ttsyes, !ttsaccept, !confirmtts, !ttssim, !ttsaceitar ou !confirmartts. " 
+        "Recuse: !ttsrecusar, !ttsno, !ttscancel, !canceltts, !rejecttts, !ttsnao, !ttscancelar ou !cancelartts. "
         f"A confirmação expira em {EXPIRACAO_TTS} segundos."
     )
 
@@ -2883,10 +2884,16 @@ def processar_eventos_chat():
                     nome
                 )
 
-            elif comando == "!ttsconfirmar":
+            elif comando in {
+                "!ttsconfirmar", "!ttsconfirm", "!ttsyes", "!ttsaccept",
+                "!confirmtts", "!ttssim", "!ttsaceitar", "!confirmartts"
+            }:
                 comando_ttsconfirmar(channel_id, nome)
 
-            elif comando == "!ttsrecusar":
+            elif comando in {
+                "!ttsrecusar", "!ttsno", "!ttscancel", "!canceltts",
+                "!rejecttts", "!ttsnao", "!ttscancelar", "!cancelartts"
+            }:
                 comando_ttsrecusar(channel_id, nome)
 
             elif comando == "!tts" or comando.startswith("!tts "):
