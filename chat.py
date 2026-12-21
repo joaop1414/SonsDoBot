@@ -41,6 +41,13 @@ LIVE_ID = None
 INTERVALO_VERIFICACAO_LIVE = 20
 TIMEOUT_BUSCA_LIVE = 15
 
+# "pytchat": leitor principal, com fallback automático para Selenium.
+# "selenium": leitura direta do Chromium, sem Pytchat para mensagens.
+LEITOR_CHAT = "pytchat"
+INTERVALO_RETESTE_PYTCHAT = 30
+INTERVALO_POLL_SELENIUM = 0.15
+MAX_ERROS_PYTCHAT = 3
+
 FIREBASE_URL = (
     "https://botdo-6db23-default-rtdb.firebaseio.com/"
 )
@@ -172,6 +179,9 @@ clientes_websocket = []
 lock_websocket = threading.Lock()
 fila_eventos_chat = queue.Queue()
 fila_recompensas = queue.Queue()
+
+mensagens_processadas = {}
+lock_mensagens_processadas = threading.Lock()
 
 jogadores = {}
 
@@ -3909,64 +3919,183 @@ def processar_eventos_chat():
 # RECEBER CHAT - MAIS RÁPIDO
 # ============================================================
 
-def ler_chat(chat):
+def publicar_mensagem_chat(channel_id, nome, mensagem, is_owner=False, origem="desconhecida"):
+    """Encaminha todos os leitores para o processador único do bot."""
+    if not channel_id or channel_id == BOT_CHANNEL_ID:
+        return
 
-    print("[CHAT] Monitorando mensagens...")
+    texto = str(mensagem or "").strip()
+    if not texto:
+        return
 
-    while rodando and chat.is_alive():
+    agora = time.time()
+    chave = (str(channel_id), texto)
+    with lock_mensagens_processadas:
+        expiradas = [k for k, instante in mensagens_processadas.items() if agora - instante > 5]
+        for k in expiradas:
+            mensagens_processadas.pop(k, None)
+        if chave in mensagens_processadas:
+            return
+        mensagens_processadas[chave] = agora
 
+    print(f"[CHAT/{origem}] {nome} ({channel_id}): {texto}")
+    fila_eventos_chat.put({
+        "channel_id": str(channel_id),
+        "nome": str(nome or "Usuário"),
+        "mensagem": texto,
+        "is_owner": bool(is_owner)
+    })
+
+
+def ler_chat(chat, sinal_falha):
+    """Leitor Pytchat; sinaliza falha ao monitor principal."""
+    print("[CHAT/PYTCHAT] Monitorando mensagens...")
+    erros = 0
+
+    while rodando:
         try:
+            if not chat.is_alive():
+                print("[CHAT/PYTCHAT] Conexão encerrada.")
+                sinal_falha.set()
+                return
 
             dados = chat.get()
-
             if chat.is_replay():
+                time.sleep(0.05)
                 continue
 
             for item in dados.sync_items():
-
-                nome = item.author.name
-
-                channel_id = getattr(
-                    item.author,
-                    "channelId",
-                    None
+                autor = getattr(item, "author", None)
+                if autor is None:
+                    continue
+                publicar_mensagem_chat(
+                    getattr(autor, "channelId", None),
+                    getattr(autor, "name", "Usuário"),
+                    getattr(item, "message", ""),
+                    bool(getattr(autor, "isChatOwner", False)),
+                    "PYTCHAT"
                 )
 
-                mensagem = item.message
-                is_owner = bool(getattr(item.author, "isChatOwner", False))
-
-                # Ignora completamente as mensagens enviadas pelo próprio bot.
-                # Assim, elas não geram recompensas, comandos ou novos eventos.
-                if channel_id == BOT_CHANNEL_ID:
-                    continue
-
-                print(
-                    f"[CHAT] {nome} ({channel_id}): {mensagem}"
-                )
-
-                if not channel_id:
-
-                    print(
-                        "[CHAT] Mensagem sem channelId. "
-                        "Ignorando recompensa."
-                    )
-
-                    continue
-
-                fila_eventos_chat.put({
-                    "channel_id": channel_id,
-                    "nome": nome,
-                    "mensagem": mensagem,
-                    "is_owner": is_owner
-                })
-
+            erros = 0
             time.sleep(0.05)
 
         except Exception as erro:
-
-            print("[CHAT] Erro ao ler mensagens:", erro)
-
+            erros += 1
+            print(f"[CHAT/PYTCHAT] Erro ({erros}/{MAX_ERROS_PYTCHAT}): {erro}")
+            if erros >= MAX_ERROS_PYTCHAT:
+                print("[CHAT/PYTCHAT] Falhas consecutivas; solicitando fallback.")
+                sinal_falha.set()
+                return
             time.sleep(0.5)
+
+
+SCRIPT_OBSERVADOR_CHAT = r"""
+(() => {
+    if (window.__botChatObserver) {
+        try { window.__botChatObserver.disconnect(); } catch (_) {}
+    }
+
+    window.__botChatQueue = [];
+    window.__botChatSeen = new Set();
+
+    const processar = (el) => {
+        if (!el || !el.matches ||
+            !el.matches('yt-live-chat-text-message-renderer')) return;
+
+        const autor = el.querySelector('#author-name');
+        const textoEl = el.querySelector('#message');
+        const nome = (autor?.innerText || autor?.textContent || '').trim();
+        const mensagem = (textoEl?.innerText || textoEl?.textContent || '').trim();
+
+        let channelId = el.getAttribute('author-external-channel-id') || '';
+        if (!channelId && autor) {
+            channelId = autor.getAttribute('channel-external-id') ||
+                        autor.getAttribute('data-channel-id') || '';
+        }
+        if (!channelId) {
+            const link = el.querySelector('a[href*="/channel/"]');
+            const match = (link?.getAttribute('href') || '').match(/\/channel\/(UC[\w-]+)/);
+            if (match) channelId = match[1];
+        }
+        if (!nome || !mensagem || !channelId) return;
+
+        const timestamp = (el.querySelector('#timestamp')?.innerText || '').trim();
+        const messageId = el.getAttribute('id') ||
+            el.getAttribute('data-id') ||
+            [channelId, timestamp, mensagem].join('|');
+
+        if (window.__botChatSeen.has(messageId)) return;
+        window.__botChatSeen.add(messageId);
+        if (window.__botChatSeen.size > 1000) {
+            window.__botChatSeen.clear();
+            window.__botChatSeen.add(messageId);
+        }
+
+        const authorType = (el.getAttribute('author-type') || '').toLowerCase();
+        const isOwner = authorType === 'owner' ||
+            !!el.querySelector('yt-live-chat-author-badge-renderer[type="owner"]');
+
+        window.__botChatQueue.push({
+            channel_id: channelId,
+            nome,
+            mensagem,
+            is_owner: isOwner
+        });
+        if (window.__botChatQueue.length > 300) {
+            window.__botChatQueue.splice(0, window.__botChatQueue.length - 300);
+        }
+    };
+
+    const observarNo = (no) => {
+        if (!no || no.nodeType !== Node.ELEMENT_NODE) return;
+        if (no.matches?.('yt-live-chat-text-message-renderer')) processar(no);
+        no.querySelectorAll?.('yt-live-chat-text-message-renderer').forEach(processar);
+    };
+
+    const alvo = document.querySelector('yt-live-chat-item-list-renderer #items') ||
+                 document.querySelector('#items') || document.body;
+
+    window.__botChatObserver = new MutationObserver((mutacoes) => {
+        for (const mutacao of mutacoes) {
+            for (const no of mutacao.addedNodes) observarNo(no);
+        }
+    });
+    window.__botChatObserver.observe(alvo, {childList: true, subtree: true});
+
+    return {instalado: true, alvo: alvo.id || alvo.tagName};
+})()
+"""
+
+
+def iniciar_leitor_selenium():
+    """Instala o MutationObserver no Chromium já aberto."""
+    if not driver:
+        raise RuntimeError("Chromium não está iniciado.")
+    resultado = driver.execute_script(SCRIPT_OBSERVADOR_CHAT)
+    if not resultado or not resultado.get("instalado"):
+        raise RuntimeError("Não foi possível instalar o MutationObserver.")
+    print(f"[CHAT/SELENIUM] Leitor ativado. Alvo observado: {resultado.get('alvo')}.")
+
+
+def ler_chat_selenium():
+    """Retira mensagens novas detectadas pelo MutationObserver."""
+    if not driver:
+        raise RuntimeError("Chromium não está disponível.")
+    mensagens = driver.execute_script("""
+        if (!window.__botChatQueue) return null;
+        return window.__botChatQueue.splice(0, 100);
+    """)
+    if mensagens is None:
+        iniciar_leitor_selenium()
+        return
+    for item in mensagens:
+        publicar_mensagem_chat(
+            item.get("channel_id"),
+            item.get("nome"),
+            item.get("mensagem"),
+            item.get("is_owner", False),
+            "SELENIUM"
+        )
 
 
 # ============================================================
@@ -4216,119 +4345,177 @@ def selecionar_live_inicial():
 
 
 def monitorar_live(modo_automatico=False):
-
     global rodando, LIVE_ID
 
+    leitor_configurado = str(LEITOR_CHAT).strip().lower()
+    if leitor_configurado not in {"pytchat", "selenium"}:
+        raise ValueError('LEITOR_CHAT deve ser "pytchat" ou "selenium".')
+
     while rodando:
-
-        chat = None
         id_conectado = LIVE_ID
+        chat = None
+        thread_chat = None
+        sinal_falha = threading.Event()
+        modo_atual = leitor_configurado
+        proxima_verificacao = time.time() + INTERVALO_VERIFICACAO_LIVE
+        proxima_tentativa_pytchat = time.time() + INTERVALO_RETESTE_PYTCHAT
+        proxima_tentativa_selenium = 0
+        erros_selenium = 0
 
-        try:
+        print(f"[CHAT] Leitor configurado: {leitor_configurado.upper()}.")
 
-            print(f"[LIVE] Conectando ao chat: {LIVE_ID}")
+        if modo_atual == "pytchat":
+            try:
+                print(f"[LIVE] Conectando ao Pytchat: {LIVE_ID}")
+                chat = pytchat.create(video_id=LIVE_ID, interruptable=False)
+                if not chat.is_alive():
+                    raise RuntimeError("Pytchat não iniciou uma conexão ativa.")
+                thread_chat = threading.Thread(
+                    target=ler_chat, args=(chat, sinal_falha), daemon=True
+                )
+                thread_chat.start()
+                print("[CHAT/PYTCHAT] Leitor principal iniciado.")
+            except Exception as erro:
+                print("[CHAT/PYTCHAT] Falha ao iniciar:", erro)
+                modo_atual = "selenium"
 
-            chat = pytchat.create(
-                video_id=LIVE_ID,
-                interruptable=False
-            )
+        if modo_atual == "selenium":
+            try:
+                iniciar_leitor_selenium()
+            except Exception as erro:
+                print("[CHAT/SELENIUM] Falha ao iniciar:", erro)
+                proxima_tentativa_selenium = time.time() + 5
 
-            if not chat.is_alive():
+        trocar_live = False
 
-                print("[LIVE] A transmissão não está disponível.")
-                time.sleep(5)
-                continue
+        while rodando and not trocar_live:
+            agora = time.time()
 
-            print("[LIVE] Conectado!")
-
-            thread_chat = threading.Thread(
-                target=ler_chat,
-                args=(chat,),
-                daemon=True
-            )
-            thread_chat.start()
-
-            proxima_verificacao = time.time() + INTERVALO_VERIFICACAO_LIVE
-
-            while rodando and chat.is_alive():
-
-                # No modo automático, acompanha o canal e troca
-                # de transmissão quando um novo ID for detectado.
-                if modo_automatico and time.time() >= proxima_verificacao:
-
-                    proxima_verificacao = (
-                        time.time() + INTERVALO_VERIFICACAO_LIVE
-                    )
-
-                    novo_id = pegar_live_id(CANAL)
-
-                    if novo_id and novo_id != LIVE_ID:
-                        print(
-                            f"[LIVE] Nova transmissão detectada: {novo_id}"
-                        )
-                        preparar_nova_live(novo_id)
-                        break
-
+            if modo_atual == "pytchat":
                 try:
-                    while True:
-                        mensagem = fila_mensagens.get_nowait()
-
-                        if mensagem is None:
-                            rodando = False
-                            break
-
-                        enviar_mensagem(mensagem)
-
-                except queue.Empty:
-                    pass
-
-                time.sleep(0.05)
-
-            print("[LIVE] Conexão encerrada.")
-
-        except Exception as erro:
-            print("[LIVE] Erro:", erro)
-
-        finally:
-            if chat:
-                try:
-                    chat.terminate()
+                    ativo = chat is not None and chat.is_alive()
                 except Exception:
-                    pass
+                    ativo = False
 
-        if rodando:
-            if modo_automatico:
-                # Se a transmissão terminou, procura outra. Se o ID mudou
-                # durante o monitoramento, atualiza o navegador também.
+                if sinal_falha.is_set() or not ativo:
+                    print("[CHAT] Pytchat falhou; ativando leitor Selenium.")
+                    if chat:
+                        try:
+                            chat.terminate()
+                        except Exception:
+                            pass
+                    chat = None
+                    modo_atual = "selenium"
+                    try:
+                        iniciar_leitor_selenium()
+                        erros_selenium = 0
+                    except Exception as erro:
+                        print("[CHAT/SELENIUM] Falha ao ativar fallback:", erro)
+                        proxima_tentativa_selenium = agora + 5
+
+            elif leitor_configurado == "pytchat" and agora >= proxima_tentativa_pytchat:
+                proxima_tentativa_pytchat = agora + INTERVALO_RETESTE_PYTCHAT
+                candidato = None
+                try:
+                    print("[CHAT/PYTCHAT] Testando recuperação...")
+                    candidato = pytchat.create(video_id=LIVE_ID, interruptable=False)
+                    if candidato.is_alive():
+                        chat = candidato
+                        sinal_falha = threading.Event()
+                        thread_chat = threading.Thread(
+                            target=ler_chat, args=(chat, sinal_falha), daemon=True
+                        )
+                        thread_chat.start()
+                        modo_atual = "pytchat"
+                        print("[CHAT/PYTCHAT] Recuperado; voltando ao leitor principal.")
+                    else:
+                        candidato.terminate()
+                        print("[CHAT/PYTCHAT] Ainda indisponível.")
+                except Exception as erro:
+                    if candidato:
+                        try:
+                            candidato.terminate()
+                        except Exception:
+                            pass
+                    print("[CHAT/PYTCHAT] Ainda indisponível:", erro)
+
+            # Selenium é consultado no thread principal, evitando concorrência
+            # com outras operações do WebDriver usadas para enviar mensagens.
+            if modo_atual == "selenium":
+                try:
+                    ler_chat_selenium()
+                    erros_selenium = 0
+                except Exception as erro:
+                    erros_selenium += 1
+                    if erros_selenium == 1 or erros_selenium % 10 == 0:
+                        print(f"[CHAT/SELENIUM] Erro ao ler ({erros_selenium}): {erro}")
+                    if agora >= proxima_tentativa_selenium:
+                        proxima_tentativa_selenium = agora + 5
+                        try:
+                            iniciar_leitor_selenium()
+                        except Exception as erro2:
+                            print("[CHAT/SELENIUM] Não foi possível reativar:", erro2)
+
+            if modo_automatico and agora >= proxima_verificacao:
+                proxima_verificacao = agora + INTERVALO_VERIFICACAO_LIVE
                 novo_id = pegar_live_id(CANAL)
-
-                if novo_id and novo_id != id_conectado:
+                if novo_id and novo_id != LIVE_ID:
+                    print(f"[LIVE] Nova transmissão detectada: {novo_id}")
                     preparar_nova_live(novo_id)
-                    print(f"[LIVE] Mudando para a nova transmissão: {LIVE_ID}")
-
                     try:
                         abrir_chat(LIVE_ID)
+                        if modo_atual == "selenium":
+                            iniciar_leitor_selenium()
                     except Exception as erro:
                         print("[CHAT] Erro ao abrir o chat da nova live:", erro)
-                        time.sleep(5)
+                    trocar_live = True
+                    break
 
-                elif not novo_id:
-                    print(
-                        "[LIVE] Nenhuma live ativa encontrada. "
-                        f"Nova busca em {INTERVALO_VERIFICACAO_LIVE}s..."
-                    )
-                    time.sleep(INTERVALO_VERIFICACAO_LIVE)
+            try:
+                while True:
+                    mensagem = fila_mensagens.get_nowait()
+                    if mensagem is None:
+                        rodando = False
+                        break
+                    enviar_mensagem(mensagem)
+            except queue.Empty:
+                pass
 
-                else:
-                    print(
-                        "[LIVE] A live atual continua sendo a mais recente. "
-                        f"Nova verificação em {INTERVALO_VERIFICACAO_LIVE}s..."
-                    )
-                    time.sleep(INTERVALO_VERIFICACAO_LIVE)
+            time.sleep(INTERVALO_POLL_SELENIUM if modo_atual == "selenium" else 0.1)
 
+        if chat:
+            try:
+                chat.terminate()
+            except Exception:
+                pass
+        if thread_chat and thread_chat.is_alive():
+            thread_chat.join(timeout=1)
+
+        if not rodando:
+            break
+        if trocar_live:
+            print(f"[LIVE] Leitor reiniciado para {LIVE_ID}.")
+            continue
+
+        if modo_automatico:
+            novo_id = pegar_live_id(CANAL)
+            if novo_id and novo_id != id_conectado:
+                preparar_nova_live(novo_id)
+                print(f"[LIVE] Mudando para a nova transmissão: {LIVE_ID}")
+                try:
+                    abrir_chat(LIVE_ID)
+                except Exception as erro:
+                    print("[CHAT] Erro ao abrir o chat da nova live:", erro)
+                    time.sleep(5)
+            elif not novo_id:
+                print("[LIVE] Nenhuma live ativa encontrada; tentando novamente.")
+                time.sleep(INTERVALO_VERIFICACAO_LIVE)
             else:
-                print("[LIVE] Tentando reconectar em 10 segundos...")
-                time.sleep(10)
+                print("[LIVE] A live atual continua ativa.")
+                time.sleep(INTERVALO_VERIFICACAO_LIVE)
+        else:
+            print("[LIVE] Tentando reiniciar a leitura em 5 segundos...")
+            time.sleep(5)
 
 
 # ============================================================
@@ -4376,6 +4563,7 @@ def main():
     print("[CONFIG] Limite:", LIMITE_RECOMPENSA_HORA, "moedas por jogador/hora")
 
     print("[CONFIG] Perfil:", PERFIL)
+    print("[CONFIG] Leitor do chat:", LEITOR_CHAT)
     print("[TTS] Provedor: Fish Audio | Modelo gratuito:", FISH_AUDIO_MODEL)
     print("[TTS] Chave API:", "configurada" if FISH_API_KEY else "NÃO CONFIGURADA")
 
