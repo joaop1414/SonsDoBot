@@ -3990,7 +3990,7 @@ def ler_chat(chat, sinal_falha):
 
 
 SCRIPT_OBSERVADOR_CHAT = r"""
-(() => {
+return (() => {
     if (window.__botChatObserver) {
         try { window.__botChatObserver.disconnect(); } catch (_) {}
     }
