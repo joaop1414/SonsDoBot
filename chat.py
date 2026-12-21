@@ -4201,9 +4201,10 @@ def extrair_live_id(entrada):
 
 
 def live_esta_ativa(video_id):
-
-    """Valida o candidato usando pytchat, sem depender da API oficial."""
-
+    """
+    Valida a live primeiro com Pytchat. Se ele falhar, usa o HTML público
+    da página do vídeo para não bloquear o fallback Selenium na inicialização.
+    """
     chat = None
 
     try:
@@ -4212,19 +4213,13 @@ def live_esta_ativa(video_id):
             interruptable=False
         )
 
-        if not chat.is_alive():
-            return False
-
-        dados = chat.get()
-
-        if chat.is_replay():
-            return False
-
-        return True
+        if chat.is_alive():
+            dados = chat.get()
+            if not chat.is_replay():
+                return True
 
     except Exception as erro:
-        print(f"[LIVE] Não foi possível validar {video_id}: {erro}")
-        return False
+        print(f"[LIVE] Pytchat não conseguiu validar {video_id}: {erro}")
 
     finally:
         if chat:
@@ -4233,6 +4228,35 @@ def live_esta_ativa(video_id):
             except Exception:
                 pass
 
+    # Fallback de validação: não lê mensagens; apenas confirma se a página
+    # pública indica uma transmissão ativa.
+    try:
+        resposta = sessao.get(
+            f"https://www.youtube.com/watch?v={video_id}",
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8"
+            },
+            timeout=TIMEOUT_BUSCA_LIVE
+        )
+        resposta.raise_for_status()
+        html = resposta.text
+
+        indicadores_live = (
+            r'"isLive"\s*:\s*true',
+            r'"isLiveNow"\s*:\s*true',
+            r'"status"\s*:\s*"LIVE"'
+        )
+        ativa = any(re.search(padrao, html, re.IGNORECASE) for padrao in indicadores_live)
+
+        if ativa:
+            print(f"[LIVE] {video_id} validada pelo HTML do YouTube.")
+            return True
+
+    except Exception as erro:
+        print(f"[LIVE] Falha na validação alternativa de {video_id}: {erro}")
+
+    return False
 
 def pegar_live_id(handle):
 
