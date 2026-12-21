@@ -239,13 +239,13 @@ def registrar_atividade(channel_id, nome, mensagem):
         return
     texto = (mensagem or "").strip()
     agora = int(time.time())
-    comando = texto.split(maxsplit=1)[0].casefold() if texto.startswith("!") else None
+    comando = texto.split(maxsplit=1)[0].casefold() if texto.startswith(".") else None
     with lock_atividade:
         r = atividade_live.setdefault(channel_id, {"nome": nome, "mensagens": 0, "comandos": 0, "tts": 0, "palavras_tts": 0, "entrou_sorteio": False, "transferencias": 0, "jogos": 0, "ultima_atividade": agora, "ultimas_mensagens": []})
         r["nome"] = nome
         r["ultima_atividade"] = agora
         r["mensagens"] += 1
-        if texto and not texto.startswith("!"):
+        if texto and not texto.startswith("."):
             r["ultimas_mensagens"].append(texto[:90])
             r["ultimas_mensagens"] = r["ultimas_mensagens"][-5:]
         if comando:
@@ -265,7 +265,7 @@ def registrar_evento_atividade(channel_id, nome, campo, quantidade=1):
 
 def comando_tapar(channel_id, nome, argumento):
     if not argumento.strip():
-        enviar_mensagem(f"{nome}, use !tapar usuario.")
+        enviar_mensagem(f"{nome}, use .tapar usuario.")
         return
     alvo = resolver_usuario_chat(argumento.strip())
     if alvo is None:
@@ -280,7 +280,7 @@ def comando_tapar(channel_id, nome, argumento):
 
 def comando_8ball(channel_id, nome, pergunta):
     if not pergunta.strip():
-        enviar_mensagem(f"{nome}, use !8ball pergunta.")
+        enviar_mensagem(f"{nome}, use .8ball pergunta.")
         return
     respostas = ["Com certeza!", "É muito provável.", "Pode apostar que sim.", "Os sinais apontam que sim.", "Talvez.", "Pergunte novamente mais tarde.", "Não conte com isso.", "Minha resposta é não.", "Definitivamente não.", "As chances não parecem boas."]
     enviar_mensagem(f"{nome}, {random.choice(respostas)}")
@@ -289,7 +289,7 @@ def comando_8ball(channel_id, nome, pergunta):
 def comando_ppt(channel_id, nome, escolha):
     escolha = normalizar_texto(escolha)
     if escolha not in {"pedra", "papel", "tesoura"}:
-        enviar_mensagem(f"{nome}, use !ppt pedra, !ppt papel ou !ppt tesoura.")
+        enviar_mensagem(f"{nome}, use .ppt pedra, .ppt papel ou .ppt tesoura.")
         return
     bot = random.choice(["pedra", "papel", "tesoura"])
     if escolha == bot:
@@ -588,7 +588,7 @@ def comando_mensagem_fixa(argumento, nome_admin):
     global mensagem_fixa_manual
     texto = argumento.strip()
     if not texto:
-        enviar_mensagem("Uso: !mensagemfixa texto | !mensagemfixa remover")
+        enviar_mensagem("Uso: .mensagemfixa texto | .mensagemfixa remover")
         return
     if normalizar_texto(texto) in {"remover", "limpar", "desafixar"}:
         if desafixar_mensagem_chat():
@@ -750,7 +750,7 @@ def processar_jogador(channel_id, nome, mensagem):
     # Comandos e mensagens muito curtas não contam como participação.
     mensagem_valida = (
         len(texto) >= 2
-        and not texto.startswith("!")
+        and not texto.startswith(".")
     )
 
     with lock_transacoes:
@@ -1261,7 +1261,7 @@ def diagnosticar_envio():
         resultado = driver.execute_script("""
             const campo = document.querySelector(arguments[0]);
 
-            if (!campo) return "Campo não encontrado";
+            if (.campo) return "Campo não encontrado";
 
             const rect = campo.getBoundingClientRect();
 
@@ -1497,7 +1497,7 @@ def comando_disponivel(channel_id, tabela, intervalo):
 
 
 # ============================================================
-# COMANDO !HELP
+# COMANDO .HELP
 # ============================================================
 
 def enviar_mensagem_dividida(mensagem, limite=180):
@@ -1531,28 +1531,28 @@ def comando_help(channel_id, nome, is_owner=False):
         return
 
     comandos = (
-        f"{nome}, comandos: !moedas | !diario | !top | !topmoedas | !perfil | !pescar | !caçar | "
-        "!trabalhar | !pagar/!transferir | !dado | !8ball pergunta | !ppt pedra/papel/tesoura | "
-        "!tapar usuario | !maisativo | !ttsmaisusado | !comandomaisusado | "
-        "!resumoatividadelive | !tempo | !sorteio | !loja | !sons | !som nome | !somgratis | "
-        "!tts texto | !ttsconfirmar/!ttsyes | !ttsrecusar/!ttsno | !inventário | !usar item | !descartar item"
+        f"{nome}, comandos: .moedas | .diario | .top | .topmoedas | .perfil | .pescar | .caçar | "
+        ".trabalhar | .pagar/.transferir | .dado | .8ball pergunta | .ppt pedra/papel/tesoura | "
+        ".tapar usuario | .maisativo | .ttsmaisusado | .comandomaisusado | "
+        ".resumoatividadelive | .tempo | .sorteio | .loja | .sons | .som nome | .somgratis | "
+        ".tts texto | .ttsconfirmar/.ttsyes | .ttsrecusar/.ttsno | .inventário | .usar item | .descartar item"
     )
     if is_owner:
         comandos += (
-            " | !8ball pergunta | !ppt pedra/papel/tesoura | !tapar usuario | !topmoedas | "
-        "!transferir usuario quantidade | !maisativo | !ttsmaisusado | !comandomaisusado | "
-        "!resumoatividadelive | ADMIN: !mensagemfixa texto | "
-        "!sorteio iniciar MOEDAS/tempo 5min/encerrar/cancelar/status/participantes/adicionar/remover | "
-            "!darmoedas usuario quantidade | !tirarmoedas usuario quantidade | "
-            "!botstatus | !botpausar | !botcontinuar | !botanuncio mensagem | "
-            "!liveinfo | !maisrico | !gastostts | !usuariosativos | "
-            "!bloqueartts usuario | !desbloqueartts usuario"
+            " | .8ball pergunta | .ppt pedra/papel/tesoura | .tapar usuario | .topmoedas | "
+        ".transferir usuario quantidade | .maisativo | .ttsmaisusado | .comandomaisusado | "
+        ".resumoatividadelive | ADMIN: .mensagemfixa texto | "
+        ".sorteio iniciar MOEDAS/tempo 5min/encerrar/cancelar/status/participantes/adicionar/remover | "
+            ".darmoedas usuario quantidade | .tirarmoedas usuario quantidade | "
+            ".botstatus | .botpausar | .botcontinuar | .botanuncio mensagem | "
+            ".liveinfo | .maisrico | .gastostts | .usuariosativos | "
+            ".bloqueartts usuario | .desbloqueartts usuario"
         )
     enviar_mensagem_dividida(comandos)
 
 
 # ============================================================
-# COMANDO !MOEDAS
+# COMANDO .MOEDAS
 # ============================================================
 
 def comando_moedas(channel_id, nome):
@@ -1590,7 +1590,7 @@ def comando_moedas(channel_id, nome):
 
 
 # ============================================================
-# COMANDO !SONS
+# COMANDO .SONS
 # ============================================================
 
 def comando_sons(channel_id, nome):
@@ -1639,7 +1639,7 @@ def comando_sons(channel_id, nome):
 
 
 # ============================================================
-# COMANDO !SOM
+# COMANDO .SOM
 # ============================================================
 
 def comando_tts(channel_id, nome, argumento):
@@ -1648,7 +1648,7 @@ def comando_tts(channel_id, nome, argumento):
         enviar_mensagem(f"{nome}, o TTS está temporariamente indisponível: a chave do Fish Audio não foi configurada no bot.")
         return
     if not texto:
-        enviar_mensagem(f"{nome}, use !tts texto para solicitar a leitura.")
+        enviar_mensagem(f"{nome}, use .tts texto para solicitar a leitura.")
         return
     with lock_tts:
         if channel_id in usuarios_bloqueados_tts:
@@ -1676,8 +1676,8 @@ def comando_tts(channel_id, nome, argumento):
         }
     enviar_mensagem(
         f"{nome}, você deseja confirmar? Isso vai te custar {preco} moedas. "
-        "Confirme: !ttsconfirmar, !ttsconfirm, !ttsyes, !ttsaccept, !confirmtts, !ttssim, !ttsaceitar ou !confirmartts. " 
-        "Recuse: !ttsrecusar, !ttsno, !ttscancel, !canceltts, !rejecttts, !ttsnao, !ttscancelar ou !cancelartts. "
+        "Confirme: .ttsconfirmar, .ttsconfirm, .ttsyes, .ttsaccept, .confirmtts, .ttssim, .ttsaceitar ou .confirmartts. " 
+        "Recuse: .ttsrecusar, .ttsno, .ttscancel, .canceltts, .rejecttts, .ttsnao, .ttscancelar ou .cancelartts. "
         f"A confirmação expira em {EXPIRACAO_TTS} segundos."
     )
 
@@ -1694,7 +1694,7 @@ def comando_ttsconfirmar(channel_id, nome):
             return
         if time.time() > pedido["expira"]:
             tts_pendentes.pop(channel_id, None)
-            enviar_mensagem(f"{nome}, sua solicitação de TTS expirou. Envie !tts novamente.")
+            enviar_mensagem(f"{nome}, sua solicitação de TTS expirou. Envie .tts novamente.")
             return
         tts_pendentes.pop(channel_id, None)
 
@@ -1753,7 +1753,7 @@ def comando_som(channel_id, nome, argumento):
     if not argumento:
 
         enviar_mensagem(
-            f"{nome}, use !som nome. Consulte !sons para ver os áudios."
+            f"{nome}, use .som nome. Consulte .sons para ver os áudios."
         )
 
         return
@@ -1767,7 +1767,7 @@ def comando_som(channel_id, nome, argumento):
     if not som:
 
         enviar_mensagem(
-            f"{nome}, esse som não existe. Use !sons para consultar."
+            f"{nome}, esse som não existe. Use .sons para consultar."
         )
 
         return
@@ -1963,19 +1963,19 @@ def comando_loja(channel_id, nome, argumento=""):
             f"🛒 Loja: boost2x {PRECO_BOOST_2X} moedas (2x recompensas/10min); "
             f"sortepesca {PRECO_SORTE_PESCA} moedas (mais raros e baús/10min); "
             f"sorte_caca {PRECO_BOOST_CACA} moedas (mais itens na caça/10min). "
-            f"Comprar: !loja comprar boost2x, sortepesca ou sorte_caca."
+            f"Comprar: .loja comprar boost2x, sortepesca ou sorte_caca."
         )
         return
 
     if len(partes) != 2 or partes[0].casefold() != "comprar":
         enviar_mensagem(
-            f"{nome}, use !loja ou !loja comprar boost2x/sortepesca/sorte_caca."
+            f"{nome}, use .loja ou .loja comprar boost2x/sortepesca/sorte_caca."
         )
         return
 
     item = partes[1].casefold()
     if item not in ("boost2x", "dobro", "sortepesca", "sorte", "sorte_caca", "caca"):
-        enviar_mensagem(f"{nome}, esse item não existe. Consulte !loja.")
+        enviar_mensagem(f"{nome}, esse item não existe. Consulte .loja.")
         return
 
     with lock_transacoes:
@@ -2168,7 +2168,7 @@ def comando_trabalhar(channel_id, nome):
 def comando_pagar(channel_id, nome, argumento):
     partes = argumento.rsplit(maxsplit=1)
     if len(partes) < 2:
-        enviar_mensagem(f"{nome}, use !pagar @usuario quantidade.")
+        enviar_mensagem(f"{nome}, use .pagar @usuario quantidade.")
         return
     alvo_nome = partes[0].strip().lstrip("@").strip(".,:;!?")
     try:
@@ -2232,7 +2232,7 @@ def comando_dado(channel_id, nome):
 
 def comando_somgratis(channel_id, nome):
     if not comando_disponivel(channel_id, ultimo_som_gratis, INTERVALO_SOM_GRATIS):
-        enviar_mensagem(f"{nome}, você poderá usar !somgratis novamente em 10 minutos.")
+        enviar_mensagem(f"{nome}, você poderá usar .somgratis novamente em 10 minutos.")
         return
     catalogo = carregar_catalogo()
     if not catalogo:
@@ -2278,10 +2278,10 @@ def comando_caçar(channel_id, nome):
             item = random.choice(["osso_antigo", "pele_rara", "gema"])
             inventario[item] = inventario.get(item, 0) + 1
             rotulos = {"osso_antigo": "osso antigo", "pele_rara": "pele rara", "gema": "gema"}
-            mensagem = f"🎒 {nome} encontrou {rotulos[item]}! Veja !inventário."
+            mensagem = f"🎒 {nome} encontrou {rotulos[item]}! Veja .inventário."
         elif resultado == "pote":
             inventario["pote_moedas"] = inventario.get("pote_moedas", 0) + 1
-            mensagem = f"🏺 {nome} encontrou um pote cheio de moedas! Use !usar pote_moedas para ganhar 500 moedas!"
+            mensagem = f"🏺 {nome} encontrou um pote cheio de moedas! Use .usar pote_moedas para ganhar 500 moedas!"
         elif resultado == "perigo":
             perda = min(saldo, random.randint(2, 8))
             mensagem = f"🐺 {nome} foi atacado e perdeu {perda} moedas!"
@@ -2537,14 +2537,14 @@ def comando_admin_sorteio(argumento, nome_admin):
     partes = argumento.split()
     if not partes:
         enviar_mensagem(
-            "Uso: !sorteio iniciar MOEDAS | !sorteio tempo 5min | !sorteio encerrar | "
-            "!sorteio cancelar | !sorteio status"
+            "Uso: .sorteio iniciar MOEDAS | .sorteio tempo 5min | .sorteio encerrar | "
+            ".sorteio cancelar | .sorteio status"
         )
         return
     acao = partes[0].casefold()
     if acao == "tempo":
         if len(partes) != 2:
-            enviar_mensagem("Uso: !sorteio tempo 30s | 5min | 1h")
+            enviar_mensagem("Uso: .sorteio tempo 30s | 5min | 1h")
             return
         duracao = analisar_duracao_sorteio(partes[1])
         if duracao is None:
@@ -2561,7 +2561,7 @@ def comando_admin_sorteio(argumento, nome_admin):
         return
     if acao == "iniciar":
         if len(partes) != 2:
-            enviar_mensagem("Uso: !sorteio iniciar MOEDAS")
+            enviar_mensagem("Uso: .sorteio iniciar MOEDAS")
             return
         try:
             premio = int(partes[1])
@@ -2579,7 +2579,7 @@ def comando_admin_sorteio(argumento, nome_admin):
             sorteio_participantes = {}
             sorteio_fim_timestamp = None
             sorteio_mensagem_fixa_anterior = mensagem_pinned_atual()
-            sorteio_mensagem_fixa_atual = f"SORTEIO ABERTO! Digite !sorteio para participar. Prêmio: {premio} moedas!"
+            sorteio_mensagem_fixa_atual = f"SORTEIO ABERTO! Digite .sorteio para participar. Prêmio: {premio} moedas!"
         enviar_mensagem(sorteio_mensagem_fixa_atual)
         if not fixar_mensagem_chat(sorteio_mensagem_fixa_atual):
             print("[SORTEIO] Não foi possível fixar automaticamente a mensagem.")
@@ -2599,7 +2599,7 @@ def comando_admin_sorteio(argumento, nome_admin):
 
     if acao in {"adicionar", "remover"}:
         if len(partes) < 2:
-            enviar_mensagem(f"Uso: !sorteio {acao} usuario")
+            enviar_mensagem(f"Uso: .sorteio {acao} usuario")
             return
         usuario = resolver_usuario_chat(" ".join(partes[1:]))
         if usuario is None:
@@ -2738,9 +2738,9 @@ def comando_admin_controle(argumento, nome_admin):
         enviar_mensagem("Bot retomado.")
     elif acao == "anuncio":
         mensagem = partes[1].strip() if len(partes) > 1 else ""
-        enviar_mensagem_dividida("Anúncio: " + mensagem) if mensagem else enviar_mensagem("Uso: !botanuncio mensagem")
+        enviar_mensagem_dividida("Anúncio: " + mensagem) if mensagem else enviar_mensagem("Uso: .botanuncio mensagem")
     else:
-        enviar_mensagem("Use !botstatus, !botpausar, !botcontinuar ou !botanuncio mensagem.")
+        enviar_mensagem("Use .botstatus, .botpausar, .botcontinuar ou .botanuncio mensagem.")
 
 
 def comando_admin_estatisticas(acao, nome_admin):
@@ -2831,7 +2831,7 @@ def controlar_sorteio_terminal(comando):
             sorteio_participantes = {}
 
         enviar_mensagem(
-            f"🎉 SORTEIO ABERTO! Digite !sorteio para participar. "
+            f"🎉 SORTEIO ABERTO! Digite .sorteio para participar. "
             f"Prêmio: {premio} moedas!"
         )
         print("[SORTEIO] Sorteio iniciado.")
@@ -3703,11 +3703,11 @@ def processar_eventos_chat():
             is_owner = bool(item.get("is_owner", False))
 
             if bot_pausado and not is_owner:
-                if texto.startswith("!"):
+                if texto.startswith("."):
                     enviar_mensagem(f"{nome}, o bot está pausado pelo dono da live.")
                 continue
 
-            if comando == "!help":
+            if comando == ".help":
 
                 comando_help(
                     channel_id,
@@ -3716,111 +3716,111 @@ def processar_eventos_chat():
                 )
 
             elif comando in {
-                "!ttsconfirmar", "!ttsconfirm", "!ttsyes", "!ttsaccept",
-                "!confirmtts", "!ttssim", "!ttsaceitar", "!confirmartts"
+                ".ttsconfirmar", ".ttsconfirm", ".ttsyes", ".ttsaccept",
+                ".confirmtts", ".ttssim", ".ttsaceitar", ".confirmartts"
             }:
                 comando_ttsconfirmar(channel_id, nome)
 
             elif comando in {
-                "!ttsrecusar", "!ttsno", "!ttscancel", "!canceltts",
-                "!rejecttts", "!ttsnao", "!ttscancelar", "!cancelartts"
+                ".ttsrecusar", ".ttsno", ".ttscancel", ".canceltts",
+                ".rejecttts", ".ttsnao", ".ttscancelar", ".cancelartts"
             }:
                 comando_ttsrecusar(channel_id, nome)
 
-            elif comando == "!tts" or comando.startswith("!tts "):
+            elif comando == ".tts" or comando.startswith(".tts "):
                 partes = texto.split(maxsplit=1)
                 argumento = partes[1] if len(partes) > 1 else ""
                 comando_tts(channel_id, nome, argumento)
 
-            elif comando == "!moedas":
+            elif comando == ".moedas":
 
                 comando_moedas(
                     channel_id,
                     nome
                 )
 
-            elif comando == "!sons":
+            elif comando == ".sons":
 
                 comando_sons(
                     channel_id,
                     nome
                 )
 
-            elif comando == "!diario":
+            elif comando == ".diario":
                 comando_diario(channel_id, nome)
 
-            elif comando == "!top":
+            elif comando == ".top":
                 comando_top(channel_id, nome)
 
-            elif comando == "!perfil":
+            elif comando == ".perfil":
                 comando_perfil(channel_id, nome)
 
-            elif comando == "!pescar":
+            elif comando == ".pescar":
                 comando_pescar(channel_id, nome)
 
-            elif comando in ("!caçar", "!cacar"):
+            elif comando in (".caçar", ".cacar"):
                 comando_caçar(channel_id, nome)
 
-            elif comando == "!trabalhar":
+            elif comando == ".trabalhar":
                 comando_trabalhar(channel_id, nome)
 
-            elif comando == "!pagar" or comando.startswith("!pagar "):
+            elif comando == ".pagar" or comando.startswith(".pagar "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                 comando_pagar(channel_id, nome, argumento)
 
-            elif comando == "!dado":
+            elif comando == ".dado":
                 comando_dado(channel_id, nome)
 
-            elif comando == "!8ball" or comando.startswith("!8ball "):
+            elif comando == ".8ball" or comando.startswith(".8ball "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                 comando_8ball(channel_id, nome, argumento)
 
-            elif comando == "!tapar" or comando.startswith("!tapar "):
+            elif comando == ".tapar" or comando.startswith(".tapar "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                 comando_tapar(channel_id, nome, argumento)
 
-            elif comando == "!ppt" or comando.startswith("!ppt "):
+            elif comando == ".ppt" or comando.startswith(".ppt "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                 comando_ppt(channel_id, nome, argumento)
 
-            elif comando == "!topmoedas":
+            elif comando == ".topmoedas":
                 comando_topmoedas(nome)
 
-            elif comando == "!maisativo":
+            elif comando == ".maisativo":
                 comando_maisativo()
 
-            elif comando == "!ttsmaisusado":
+            elif comando == ".ttsmaisusado":
                 comando_ttsmaisusado()
 
-            elif comando == "!comandomaisusado":
+            elif comando == ".comandomaisusado":
                 comando_comandomaisusado()
 
-            elif comando == "!resumoatividadelive" or comando.startswith("!resumoatividadelive "):
+            elif comando == ".resumoatividadelive" or comando.startswith(".resumoatividadelive "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                 comando_resumoatividadelive(channel_id, nome, argumento, is_owner)
 
-            elif comando == "!transferir" or comando.startswith("!transferir "):
+            elif comando == ".transferir" or comando.startswith(".transferir "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                 comando_pagar(channel_id, nome, argumento)
 
-            elif comando == "!tempo":
+            elif comando == ".tempo":
                 comando_tempo(channel_id, nome)
 
-            elif comando == "!somgratis":
+            elif comando == ".somgratis":
                 comando_somgratis(channel_id, nome)
 
-            elif comando in ("!inventário", "!inventario"):
+            elif comando in (".inventário", ".inventario"):
                 comando_inventario(channel_id, nome)
 
-            elif comando == "!usar" or comando.startswith("!usar "):
+            elif comando == ".usar" or comando.startswith(".usar "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                 comando_usar_item(channel_id, nome, argumento)
 
-            elif comando == "!descartar" or comando.startswith("!descartar "):
+            elif comando == ".descartar" or comando.startswith(".descartar "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                 comando_descartar_item(channel_id, nome, argumento)
 
-            elif comando == "!sorteio" or comando.startswith("!sorteio "):
+            elif comando == ".sorteio" or comando.startswith(".sorteio "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                 if argumento and is_owner:
                     comando_admin_sorteio(argumento, nome)
@@ -3829,66 +3829,66 @@ def processar_eventos_chat():
                 else:
                     comando_sorteio(channel_id, nome)
 
-            elif comando == "!mensagemfixa" or comando.startswith("!mensagemfixa "):
+            elif comando == ".mensagemfixa" or comando.startswith(".mensagemfixa "):
                 if is_owner:
                     argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                     comando_mensagem_fixa(argumento, nome)
                 else:
                     enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
-            elif comando in {"!botstatus", "!botpausar", "!botcontinuar"}:
+            elif comando in {".botstatus", ".botpausar", ".botcontinuar"}:
                 if is_owner:
                     comando_admin_controle(comando[4:], nome)
                 else:
                     enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
-            elif comando == "!botanuncio" or comando.startswith("!botanuncio "):
+            elif comando == ".botanuncio" or comando.startswith(".botanuncio "):
                 if is_owner:
                     argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                     comando_admin_controle("anuncio " + argumento, nome)
                 else:
                     enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
-            elif comando in {"!liveinfo", "!maisrico", "!gastostts", "!usuariosativos"}:
+            elif comando in {".liveinfo", ".maisrico", ".gastostts", ".usuariosativos"}:
                 if is_owner:
                     comando_admin_estatisticas(comando[1:], nome)
                 else:
                     enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
-            elif comando == "!bloqueartts" or comando.startswith("!bloqueartts "):
+            elif comando == ".bloqueartts" or comando.startswith(".bloqueartts "):
                 if is_owner:
                     argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                     comando_admin_tts(argumento, nome, True)
                 else:
                     enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
-            elif comando == "!desbloqueartts" or comando.startswith("!desbloqueartts "):
+            elif comando == ".desbloqueartts" or comando.startswith(".desbloqueartts "):
                 if is_owner:
                     argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                     comando_admin_tts(argumento, nome, False)
                 else:
                     enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
-            elif comando == "!darmoedas" or comando.startswith("!darmoedas "):
+            elif comando == ".darmoedas" or comando.startswith(".darmoedas "):
                 if is_owner:
                     argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                     comando_admin_moedas(nome, argumento, True)
                 else:
                     enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
-            elif comando == "!tirarmoedas" or comando.startswith("!tirarmoedas "):
+            elif comando == ".tirarmoedas" or comando.startswith(".tirarmoedas "):
                 if is_owner:
                     argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
                     comando_admin_moedas(nome, argumento, False)
                 else:
                     enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
-            elif comando == "!loja" or comando.startswith("!loja "):
+            elif comando == ".loja" or comando.startswith(".loja "):
                 partes = texto.split(maxsplit=1)
                 argumento = partes[1] if len(partes) > 1 else ""
                 comando_loja(channel_id, nome, argumento)
 
-            elif comando == "!som" or comando.startswith("!som "):
+            elif comando == ".som" or comando.startswith(".som "):
 
                 partes = texto.split(maxsplit=1)
 
