@@ -4020,9 +4020,8 @@ SCRIPT_OBSERVADOR_CHAT = r"""
         if (!nome || !mensagem || !channelId) return;
 
         const timestamp = (el.querySelector('#timestamp')?.innerText || '').trim();
-        const messageId = el.getAttribute('id') ||
-            el.getAttribute('data-id') ||
-            [channelId, timestamp, mensagem].join('|');
+        const messageId = el.getAttribute('data-id') ||
+            [channelId, timestamp, nome, mensagem].join('|');
 
         if (window.__botChatSeen.has(messageId)) return;
         window.__botChatSeen.add(messageId);
@@ -4057,10 +4056,26 @@ SCRIPT_OBSERVADOR_CHAT = r"""
 
     window.__botChatObserver = new MutationObserver((mutacoes) => {
         for (const mutacao of mutacoes) {
+            const alvoMutacao = mutacao.target;
+            const elemento = alvoMutacao?.nodeType === Node.ELEMENT_NODE
+                ? alvoMutacao
+                : alvoMutacao?.parentElement;
+
+            // Algumas versões do YouTube inserem o renderer primeiro e
+            // preenchem autor/texto em mutações posteriores.
+            const renderer = elemento?.closest?.('yt-live-chat-text-message-renderer');
+            if (renderer) processar(renderer);
+
             for (const no of mutacao.addedNodes) observarNo(no);
         }
     });
-    window.__botChatObserver.observe(alvo, {childList: true, subtree: true});
+    window.__botChatObserver.observe(alvo, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['author-external-channel-id', 'author-type']
+    });
 
     return {instalado: true, alvo: alvo.id || alvo.tagName};
 })()
