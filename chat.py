@@ -97,6 +97,7 @@ DURACAO_SORTE_PESCA = 600
 
 INTERVALO_COMANDO = 5
 INTERVALO_SOM = 5
+INTERVALO_CORRIDA = 60
 
 # TTS - Fish Audio (somente modelo gratuito)
 PRECO_TTS_POR_PALAVRA = 10
@@ -2238,7 +2239,7 @@ def comando_corrida(channel_id, nome, argumento):
     agora = time.time()
 
     with lock_cooldown:
-        restante = 5 - (agora - ultimo_corrida.get(channel_id, 0))
+        restante = INTERVALO_CORRIDA - (agora - ultimo_corrida.get(channel_id, 0))
         if restante > 0:
             enviar_mensagem(
                 f"{nome}, espere {max(1, int(restante + 0.999))} segundos para apostar novamente."
