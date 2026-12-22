@@ -195,6 +195,7 @@ ultimo_pesca = {}
 ultimo_loja = {}
 ultimo_trabalho = {}
 ultimo_roubo = {}
+ultimo_corrida = {}
 ultimo_caca = {}
 ultimo_som_gratis = {}
 ultimo_dado = {}
@@ -1533,7 +1534,7 @@ def comando_help(channel_id, nome, is_owner=False):
 
     comandos = (
         f"{nome}, comandos: .moedas | .diario | .top | .topmoedas | .perfil | .pescar | .caçar | "
-        ".trabalhar | .roubar | .pagar/.transferir | .dado | .8ball pergunta | .ppt pedra/papel/tesoura | "
+        ".trabalhar | .roubar | .corrida 1-4 | .pagar/.transferir | .dado | .8ball pergunta | .ppt pedra/papel/tesoura | "
         ".tapar usuario | .maisativo | .ttsmaisusado | .comandomaisusado | "
         ".resumoatividadelive | .tempo | .sorteio | .loja | .sons | .som nome | .somgratis | "
         ".tts texto | .ttsconfirmar/.ttsyes | .ttsrecusar/.ttsno | .inventário | .usar item | .descartar item"
@@ -2222,6 +2223,66 @@ def comando_roubar(channel_id, nome):
 
     registrar_evento_atividade(channel_id, nome, "jogos")
     enviar_mensagem(mensagem)
+
+
+
+def comando_corrida(channel_id, nome, argumento):
+    partes = argumento.strip().split()
+    if len(partes) != 1 or partes[0] not in {"1", "2", "3", "4"}:
+        enviar_mensagem(
+            f"{nome}, escolha um cavalo de 1 a 4: .corrida 1 (ou .corridadecavalos 1)."
+        )
+        return
+
+    escolha = int(partes[0])
+    agora = time.time()
+
+    with lock_cooldown:
+        restante = 5 - (agora - ultimo_corrida.get(channel_id, 0))
+        if restante > 0:
+            enviar_mensagem(
+                f"{nome}, espere {max(1, int(restante + 0.999))} segundos para apostar novamente."
+            )
+            return
+
+    vencedor = random.randint(1, 4)
+    if escolha != vencedor:
+        with lock_cooldown:
+            ultimo_corrida[channel_id] = agora
+        registrar_evento_atividade(channel_id, nome, "jogos")
+        enviar_mensagem(
+            f"🏇 {nome}, o cavalo {vencedor} venceu! Você escolheu o {escolha}. Não foi dessa vez!"
+        )
+        return
+
+    premio = random.randint(200, 250)
+    with lock_transacoes:
+        dados = firebase_buscar_jogador(channel_id)
+        if dados is None:
+            enviar_mensagem(f"{nome}, não consegui consultar seu saldo. Tente novamente.")
+            return
+
+        saldo = max(0, ler_int(dados, "moedas"))
+        novo_saldo = saldo + premio
+        if not firebase_atualizar_jogador(
+            channel_id,
+            {"nome": nome, "channelId": channel_id, "moedas": novo_saldo}
+        ):
+            enviar_mensagem(f"{nome}, não consegui registrar seu prêmio. Tente novamente.")
+            return
+
+        with lock_jogadores:
+            if channel_id in jogadores:
+                jogadores[channel_id]["moedas"] = novo_saldo
+
+    with lock_cooldown:
+        ultimo_corrida[channel_id] = agora
+
+    registrar_evento_atividade(channel_id, nome, "jogos")
+    enviar_mensagem(
+        f"🏆 {nome} venceu a corrida! O cavalo {vencedor} chegou em primeiro. "
+        f"Você ganhou {premio} moedas! Saldo: {novo_saldo}."
+    )
 
 
 def comando_pagar(channel_id, nome, argumento):
@@ -3825,6 +3886,11 @@ def processar_eventos_chat():
 
             elif comando == ".roubar":
                 comando_roubar(channel_id, nome)
+
+            elif comando in {".corrida", ".corridadecavalos"} or comando.startswith((".corrida ", ".corridadecavalos ")):
+                partes_corrida = texto.split(maxsplit=1)
+                argumento_corrida = partes_corrida[1] if len(partes_corrida) > 1 else ""
+                comando_corrida(channel_id, nome, argumento_corrida)
 
             elif comando == ".pagar" or comando.startswith(".pagar "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
