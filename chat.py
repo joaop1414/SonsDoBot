@@ -2168,8 +2168,8 @@ def comando_trabalhar(channel_id, nome):
 
 
 def comando_roubar(channel_id, nome):
-    # 40% de chance de sucesso; 60% de chance de ser preso.
-    # O cooldown evita tentativas repetidas em sequência.
+    # 20% de chance de sucesso; 80% de chance de ser preso.
+    # O prêmio maior compensa o risco elevado; o cooldown permanece em 5 minutos.
     with lock_transacoes:
         agora = int(time.time())
 
@@ -2190,10 +2190,10 @@ def comando_roubar(channel_id, nome):
             return
 
         saldo_atual = max(0, ler_int(dados, "moedas"))
-        sucesso = random.random() < 0.40
+        sucesso = random.random() < 0.20
 
         if sucesso:
-            ganho = random.randint(100, 300)
+            ganho = random.randint(500, 1000)
             novo_saldo = saldo_atual + ganho
             mensagem = (
                 f"💰 {nome} conseguiu realizar um grande roubo e fugiu com "
