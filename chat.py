@@ -194,6 +194,7 @@ ultimo_top = {}
 ultimo_pesca = {}
 ultimo_loja = {}
 ultimo_trabalho = {}
+ultimo_roubo = {}
 ultimo_caca = {}
 ultimo_som_gratis = {}
 ultimo_dado = {}
@@ -1532,7 +1533,7 @@ def comando_help(channel_id, nome, is_owner=False):
 
     comandos = (
         f"{nome}, comandos: .moedas | .diario | .top | .topmoedas | .perfil | .pescar | .caçar | "
-        ".trabalhar | .pagar/.transferir | .dado | .8ball pergunta | .ppt pedra/papel/tesoura | "
+        ".trabalhar | .roubar | .pagar/.transferir | .dado | .8ball pergunta | .ppt pedra/papel/tesoura | "
         ".tapar usuario | .maisativo | .ttsmaisusado | .comandomaisusado | "
         ".resumoatividadelive | .tempo | .sorteio | .loja | .sons | .som nome | .somgratis | "
         ".tts texto | .ttsconfirmar/.ttsyes | .ttsrecusar/.ttsno | .inventário | .usar item | .descartar item"
@@ -2163,6 +2164,64 @@ def comando_trabalhar(channel_id, nome):
             if channel_id in jogadores:
                 jogadores[channel_id]["moedas"] = saldo
     enviar_mensagem(f"🧰 {nome} trabalhou e ganhou {ganho} moedas! Saldo: {saldo}.")
+
+
+def comando_roubar(channel_id, nome):
+    # 40% de chance de sucesso; 60% de chance de ser preso.
+    # O cooldown evita tentativas repetidas em sequência.
+    with lock_transacoes:
+        agora = int(time.time())
+
+        with lock_cooldown:
+            ultimo = ultimo_roubo.get(channel_id, 0)
+            restante = 300 - (agora - ultimo)
+
+        if restante > 0:
+            enviar_mensagem(
+                f"{nome}, a polícia ainda está de olho em você. "
+                f"Tente roubar novamente em {restante} segundos."
+            )
+            return
+
+        dados = firebase_buscar_jogador(channel_id)
+        if dados is None:
+            enviar_mensagem(f"{nome}, não consegui consultar seu saldo.")
+            return
+
+        saldo_atual = max(0, ler_int(dados, "moedas"))
+        sucesso = random.random() < 0.40
+
+        if sucesso:
+            ganho = random.randint(100, 300)
+            novo_saldo = saldo_atual + ganho
+            mensagem = (
+                f"💰 {nome} conseguiu realizar um grande roubo e fugiu com "
+                f"{ganho} moedas! Saldo: {novo_saldo}."
+            )
+        else:
+            perda = int(saldo_atual * 0.20)
+            novo_saldo = saldo_atual - perda
+            mensagem = (
+                f"🚔 {nome} foi preso durante o roubo e perdeu 20% do dinheiro "
+                f"({perda} moedas)! Saldo restante: {novo_saldo}."
+            )
+
+        if not firebase_atualizar_jogador(
+            channel_id,
+            {"nome": nome, "channelId": channel_id, "moedas": novo_saldo}
+        ):
+            enviar_mensagem(f"{nome}, não consegui registrar o resultado do roubo.")
+            return
+
+        with lock_jogadores:
+            if channel_id in jogadores:
+                jogadores[channel_id]["moedas"] = novo_saldo
+
+        with lock_cooldown:
+            ultimo_roubo[channel_id] = agora
+
+    registrar_evento_atividade(channel_id, nome, "jogos")
+    enviar_mensagem(mensagem)
 
 
 def comando_pagar(channel_id, nome, argumento):
@@ -3763,6 +3822,9 @@ def processar_eventos_chat():
 
             elif comando == ".trabalhar":
                 comando_trabalhar(channel_id, nome)
+
+            elif comando == ".roubar":
+                comando_roubar(channel_id, nome)
 
             elif comando == ".pagar" or comando.startswith(".pagar "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
