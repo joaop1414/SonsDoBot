@@ -1392,14 +1392,14 @@ def aguardar_diretrizes_fecharem(timeout=60):
                 ):
                     if not botao.is_displayed() or not botao.is_enabled():
                         continue
-                    rotulo = normalizar_texto(
-                        " ".join((
-                            botao.text or "",
-                            botao.get_attribute("aria-label") or "",
-                            botao.get_attribute("title") or ""
-                        ))
-                    )
-                    if rotulo in {"got it", "entendi"}:
+                    # O YouTube pode repetir o mesmo rótulo no texto interno
+                    # e no aria-label. Verificamos cada origem separadamente.
+                    rotulos = {
+                        normalizar_texto(botao.text or ""),
+                        normalizar_texto(botao.get_attribute("aria-label") or ""),
+                        normalizar_texto(botao.get_attribute("title") or "")
+                    }
+                    if rotulos.intersection({"got it", "entendi"}):
                         botao_confirmar = botao
                         break
                 if botao_confirmar is not None:
