@@ -1352,43 +1352,95 @@ def fechar_aviso_moderador():
 
 def aguardar_diretrizes_fecharem(timeout=60):
     """
-    O YouTube pode exibir as diretrizes do canal por cima do chat.
-    Não aceita as regras automaticamente: aguarda o usuário fechar/
-    confirmar o aviso no Chromium antes de tentar enviar mensagens.
+    Aceita automaticamente somente o botão de confirmação explícito
+    ('Got it' / 'Entendi') dentro do diálogo de diretrizes do YouTube.
+    Não interage com outros botões ou avisos.
     """
     seletor = "yt-live-chat-channel-guidelines-dialog-renderer"
+    seletores_botoes = (
+        "button",
+        "tp-yt-paper-button",
+        "yt-button-shape button",
+        "[role='button']"
+    )
+    limite = time.time() + timeout
+    aviso_exibido = False
+
     try:
-        dialogos = driver.find_elements(By.CSS_SELECTOR, seletor)
-        visiveis = [d for d in dialogos if d.is_displayed()]
-        if not visiveis:
-            return True
-
-        print(
-            "[CHAT] O YouTube está exibindo as diretrizes do canal. "
-            "Confirme/feche a janela no Chromium; aguardando até "
-            f"{timeout} segundos."
-        )
-        WebDriverWait(
-            driver,
-            timeout,
-            poll_frequency=0.25
-        ).until(
-            lambda navegador: not any(
-                d.is_displayed()
-                for d in navegador.find_elements(By.CSS_SELECTOR, seletor)
+        while time.time() < limite:
+            dialogos = driver.find_elements(By.CSS_SELECTOR, seletor)
+            dialogo = next(
+                (d for d in dialogos if d.is_displayed()),
+                None
             )
-        )
-        print("[CHAT] Janela de diretrizes fechada; envio liberado.")
-        return True
+            if dialogo is None:
+                if aviso_exibido:
+                    print("[CHAT] Diretrizes confirmadas; envio liberado.")
+                return True
 
-    except TimeoutException:
+            if not aviso_exibido:
+                print(
+                    "[CHAT] Diretrizes do canal detectadas. "
+                    "Procurando o botão 'Got it' para confirmar..."
+                )
+                aviso_exibido = True
+
+            botao_confirmar = None
+            for seletor_botao in seletores_botoes:
+                for botao in dialogo.find_elements(
+                    By.CSS_SELECTOR, seletor_botao
+                ):
+                    if not botao.is_displayed() or not botao.is_enabled():
+                        continue
+                    rotulo = normalizar_texto(
+                        " ".join((
+                            botao.text or "",
+                            botao.get_attribute("aria-label") or "",
+                            botao.get_attribute("title") or ""
+                        ))
+                    )
+                    if rotulo in {"got it", "entendi"}:
+                        botao_confirmar = botao
+                        break
+                if botao_confirmar is not None:
+                    break
+
+            if botao_confirmar is not None:
+                print("[CHAT] Confirmando diretrizes pelo botão explícito.")
+                if not clicar_elemento_youtube(botao_confirmar):
+                    print("[CHAT] Não consegui clicar no botão de confirmação.")
+                    return False
+
+                try:
+                    WebDriverWait(
+                        driver, 8, poll_frequency=0.2
+                    ).until(
+                        lambda navegador: not any(
+                            d.is_displayed()
+                            for d in navegador.find_elements(
+                                By.CSS_SELECTOR, seletor
+                            )
+                        )
+                    )
+                    print("[CHAT] Diretrizes confirmadas; envio liberado.")
+                    return True
+                except TimeoutException:
+                    print(
+                        "[CHAT] O botão foi acionado, mas o diálogo "
+                        "continua aberto. Não vou tentar enviar ainda."
+                    )
+                    return False
+
+            time.sleep(0.25)
+
         print(
-            "[CHAT] As diretrizes continuam abertas. "
-            "Mensagem não enviada para evitar clicar no elemento errado."
+            "[CHAT] Não encontrei o botão 'Got it'/'Entendi' "
+            "nas diretrizes. Mensagem não enviada."
         )
         return False
+
     except Exception as erro:
-        print("[CHAT] Erro ao verificar diretrizes do canal:", erro)
+        print("[CHAT] Erro ao tratar diretrizes do canal:", erro)
         return False
 
 
