@@ -1239,7 +1239,8 @@ def diagnosticar_envio():
 
         dialogos = driver.find_elements(
             By.CSS_SELECTOR,
-            "yt-live-chat-upsell-dialog-renderer"
+            "yt-live-chat-upsell-dialog-renderer, "
+            "yt-live-chat-channel-guidelines-dialog-renderer"
         )
 
         print(
@@ -1264,9 +1265,10 @@ def diagnosticar_envio():
         resultado = driver.execute_script("""
             const campo = document.querySelector(arguments[0]);
 
-            if (.campo) return "Campo não encontrado";
+            if (!campo) return "Campo não encontrado";
 
-            const rect = campo.getBoundingClientRect();
+            const alvo = document.querySelector("#send-button") || campo;
+            const rect = alvo.getBoundingClientRect();
 
             const elemento = document.elementFromPoint(
                 rect.left + rect.width / 2,
@@ -1276,8 +1278,9 @@ def diagnosticar_envio():
             return elemento ? {
                 tag: elemento.tagName,
                 id: elemento.id,
-                classe: elemento.className,
-                texto: elemento.innerText
+                classe: typeof elemento.className === "string" ? elemento.className : "",
+                texto: (elemento.innerText || "").slice(0, 500),
+                alvo: alvo.id || alvo.tagName
             } : null;
         """, SELETOR_CAMPO)
 
@@ -1347,6 +1350,48 @@ def fechar_aviso_moderador():
         print("[CHAT] Não foi possível verificar avisos do chat:", erro)
 
 
+def aguardar_diretrizes_fecharem(timeout=60):
+    """
+    O YouTube pode exibir as diretrizes do canal por cima do chat.
+    Não aceita as regras automaticamente: aguarda o usuário fechar/
+    confirmar o aviso no Chromium antes de tentar enviar mensagens.
+    """
+    seletor = "yt-live-chat-channel-guidelines-dialog-renderer"
+    try:
+        dialogos = driver.find_elements(By.CSS_SELECTOR, seletor)
+        visiveis = [d for d in dialogos if d.is_displayed()]
+        if not visiveis:
+            return True
+
+        print(
+            "[CHAT] O YouTube está exibindo as diretrizes do canal. "
+            "Confirme/feche a janela no Chromium; aguardando até "
+            f"{timeout} segundos."
+        )
+        WebDriverWait(
+            driver,
+            timeout,
+            poll_frequency=0.25
+        ).until(
+            lambda navegador: not any(
+                d.is_displayed()
+                for d in navegador.find_elements(By.CSS_SELECTOR, seletor)
+            )
+        )
+        print("[CHAT] Janela de diretrizes fechada; envio liberado.")
+        return True
+
+    except TimeoutException:
+        print(
+            "[CHAT] As diretrizes continuam abertas. "
+            "Mensagem não enviada para evitar clicar no elemento errado."
+        )
+        return False
+    except Exception as erro:
+        print("[CHAT] Erro ao verificar diretrizes do canal:", erro)
+        return False
+
+
 # ============================================================
 # ENVIAR MENSAGEM - OTIMIZADO
 # ============================================================
@@ -1369,6 +1414,10 @@ def enviar_mensagem(mensagem):
     with lock_envio:
 
         try:
+
+            if not aguardar_diretrizes_fecharem():
+                diagnosticar_envio()
+                return False
 
             campo = encontrar_campo_mensagem()
 
@@ -1409,9 +1458,12 @@ def enviar_mensagem(mensagem):
                 )
                 campo.send_keys(mensagem)
 
-            # O YouTube pode exibir o aviso de onboarding para moderadores.
-            # Ele fica sobre o chat e intercepta o clique no botão Enviar.
+            # Fecha avisos dispensáveis e aguarda a confirmação manual
+            # das diretrizes do canal, caso o YouTube as tenha exibido.
             fechar_aviso_moderador()
+            if not aguardar_diretrizes_fecharem():
+                diagnosticar_envio()
+                return False
 
             botao = driver.find_element(
                 By.CSS_SELECTOR,
@@ -1428,6 +1480,9 @@ def enviar_mensagem(mensagem):
             except ElementClickInterceptedException:
                 # O aviso pode aparecer entre a verificação e o clique.
                 fechar_aviso_moderador()
+                if not aguardar_diretrizes_fecharem():
+                    diagnosticar_envio()
+                    return False
 
                 botao = driver.find_element(
                     By.CSS_SELECTOR,
