@@ -1,6 +1,8 @@
 
 import os
 import time
+import io
+import asyncio
 import base64
 import queue
 import threading
@@ -18,6 +20,15 @@ from datetime import datetime, timezone
 
 from flask import Flask, jsonify, Response
 from flask_sock import Sock
+
+try:
+    import discord
+    from discord import app_commands
+    DISCORD_DISPONIVEL = True
+except ImportError:
+    discord = None
+    app_commands = None
+    DISCORD_DISPONIVEL = False
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
@@ -157,6 +168,14 @@ EXTENSOES_AUDIO = (
 # Flask / OBS
 FLASK_HOST = "0.0.0.0"
 FLASK_PORTA = 5000
+
+DISCORD_BOT_TOKEN = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+DISCORD_FFMPEG = os.environ.get("DISCORD_FFMPEG", "ffmpeg").strip()
+discord_client = None
+discord_loop = None
+discord_thread = None
+discord_locks = {}
+discord_locks_guard = threading.Lock()
 
 SELETOR_CAMPO = (
     "yt-live-chat-text-input-field-renderer"
@@ -1917,6 +1936,7 @@ def comando_som(channel_id, nome, argumento):
     }
 
     enviar_som_overlay(pedido)
+    enviar_url_audio_discord(pedido.get("url"), "som " + str(pedido.get("nome", "")))
 
     print(
         f'[SONS] {nome} pediu {som["nome"]} '
@@ -2467,7 +2487,9 @@ def comando_somgratis(channel_id, nome):
         enviar_mensagem(f"{nome}, não há sons disponíveis.")
         return
     som = random.choice(list(catalogo.values()))
-    fila_sons.put({"id": next(contador_sons), "nome": som["nome"], "arquivo": som["arquivo"], "url": som["url"], "preco": 0, "jogador": nome})
+    pedido_som_gratis = {"id": next(contador_sons), "nome": som["nome"], "arquivo": som["arquivo"], "url": som["url"], "preco": 0, "jogador": nome}
+    fila_sons.put(pedido_som_gratis)
+    enviar_url_audio_discord(pedido_som_gratis.get("url"), "som grátis " + str(som.get("nome", "")))
     with lock_transacoes:
         dados = firebase_buscar_jogador(channel_id)
         if dados is not None:
@@ -3233,6 +3255,7 @@ def processar_fila_tts():
 
             audio_id = uuid.uuid4().hex
             armazenar_audio_tts(audio_id, resposta.content)
+            enviar_audio_discord(resposta.content, "TTS de " + str(pedido["jogador"]))
             enviar_tts_overlay({
                 "jogador": pedido["jogador"],
                 "texto": pedido["texto"],
@@ -3853,6 +3876,117 @@ def iniciar_flask():
     time.sleep(0.5)
 
 
+# ============================================================
+# ÁUDIO NO DISCORD
+# ============================================================
+
+def _discord_agendar(coro):
+    if not discord_client or not discord_loop or discord_loop.is_closed():
+        try: coro.close()
+        except Exception: pass
+        return False
+    try:
+        asyncio.run_coroutine_threadsafe(coro, discord_loop)
+        return True
+    except Exception as erro:
+        print("[DISCORD] Não consegui agendar áudio:", erro)
+        try: coro.close()
+        except Exception: pass
+        return False
+
+async def _discord_reproduzir_bytes(conteudo, descricao):
+    if not conteudo or not discord_client: return
+    clientes = [vc for vc in list(discord_client.voice_clients) if vc.is_connected()]
+    for vc in clientes:
+        with discord_locks_guard:
+            trava = discord_locks.setdefault(vc.guild.id, asyncio.Lock())
+        async with trava:
+            if not vc.is_connected(): continue
+            while vc.is_playing() or vc.is_paused():
+                await asyncio.sleep(0.2)
+                if not vc.is_connected(): break
+            if not vc.is_connected(): continue
+            try:
+                fonte = discord.FFmpegPCMAudio(io.BytesIO(conteudo), executable=DISCORD_FFMPEG, pipe=True, before_options="-nostdin", options="-vn")
+                terminou = asyncio.Event()
+                loop = asyncio.get_running_loop()
+                def ao_terminar(erro):
+                    if erro: print(f"[DISCORD] Erro ao reproduzir {descricao}: {erro}")
+                    loop.call_soon_threadsafe(terminou.set)
+                vc.play(fonte, after=ao_terminar)
+                await terminou.wait()
+            except Exception as erro: print(f"[DISCORD] Falha ao reproduzir {descricao}: {erro}")
+
+def enviar_audio_discord(conteudo, descricao="áudio"):
+    if conteudo: _discord_agendar(_discord_reproduzir_bytes(bytes(conteudo), descricao))
+
+def enviar_url_audio_discord(url, descricao="som"):
+    if not url: return
+    try:
+        resposta = sessao.get(url, timeout=(10, 30))
+        resposta.raise_for_status()
+        if not resposta.content: raise RuntimeError("arquivo de áudio vazio")
+        enviar_audio_discord(resposta.content, descricao)
+    except Exception as erro: print(f"[DISCORD] Não consegui baixar {descricao}: {erro}")
+
+def iniciar_bot_discord():
+    global discord_client, discord_loop, discord_thread
+    if not DISCORD_BOT_TOKEN:
+        print("[DISCORD] Token não configurado; integração de voz desativada.")
+        return
+    if not DISCORD_DISPONIVEL:
+        print("[DISCORD] Instale discord.py[voice] para ativar a integração.")
+        return
+    discord_client = discord.Client(intents=discord.Intents.default())
+    arvore = app_commands.CommandTree(discord_client)
+
+    @arvore.command(name="ouvir", description="Entra no seu canal de voz e reproduz sons e TTS da live.")
+    async def comando_ouvir(interaction):
+        if not interaction.guild:
+            await interaction.response.send_message("Este comando só funciona em um servidor.", ephemeral=True)
+            return
+        estado = getattr(interaction.user, "voice", None)
+        canal = estado.channel if estado else None
+        if canal is None:
+            await interaction.response.send_message("Entre em um canal de voz antes de usar /ouvir.", ephemeral=True)
+            return
+        try:
+            atual = interaction.guild.voice_client
+            if atual and atual.is_connected():
+                if atual.channel.id != canal.id: await atual.move_to(canal)
+            else: await canal.connect(timeout=20, reconnect=True)
+            await interaction.response.send_message(f"Conectado em **{canal.name}**. Você ouvirá os próximos sons e TTS da live.", ephemeral=True)
+            print(f"[DISCORD] /ouvir solicitado por {interaction.user} em {canal.name}.")
+        except Exception as erro:
+            print("[DISCORD] Falha ao entrar no canal:", erro)
+            await interaction.response.send_message("Não consegui entrar no canal de voz. Verifique minhas permissões.", ephemeral=True)
+
+    @arvore.command(name="sair", description="Desconecta o bot do canal de voz.")
+    async def comando_sair(interaction):
+        if not interaction.guild:
+            await interaction.response.send_message("Este comando só funciona em um servidor.", ephemeral=True)
+            return
+        atual = interaction.guild.voice_client
+        if atual and atual.is_connected():
+            await atual.disconnect(force=True)
+            await interaction.response.send_message("Desconectado do canal de voz.", ephemeral=True)
+        else: await interaction.response.send_message("Não estou conectado a um canal de voz neste servidor.", ephemeral=True)
+
+    @discord_client.event
+    async def on_ready():
+        global discord_loop
+        discord_loop = asyncio.get_running_loop()
+        try:
+            sincronizados = await arvore.sync()
+            print(f"[DISCORD] Conectado como {discord_client.user}. {len(sincronizados)} comando(s) sincronizado(s).")
+        except Exception as erro: print("[DISCORD] Erro ao sincronizar comandos:", erro)
+
+    def executar():
+        try: asyncio.run(discord_client.start(DISCORD_BOT_TOKEN))
+        except Exception as erro: print("[DISCORD] O bot encerrou com erro:", erro)
+    discord_thread = threading.Thread(target=executar, name="DiscordVoiceBot", daemon=True)
+    discord_thread.start()
+    print("[DISCORD] Inicializando bot de voz...")
 # ============================================================
 # PROCESSAR RECOMPENSAS EM SEGUNDO PLANO
 # ============================================================
@@ -4807,6 +4941,9 @@ def encerrar():
     fila_eventos_chat.put(None)
     fila_recompensas.put(None)
     fila_geracao_tts.put(None)
+    if discord_client and discord_loop and not discord_loop.is_closed():
+        try: asyncio.run_coroutine_threadsafe(discord_client.close(), discord_loop)
+        except Exception as erro: print("[DISCORD] Erro ao encerrar:", erro)
 
     print("\n[ENCERRANDO] Finalizando bot...")
 
@@ -4849,6 +4986,7 @@ def main():
         print("[CONFIG] Live selecionada:", LIVE_ID)
 
         iniciar_flask()
+        iniciar_bot_discord()
 
         abrir_navegador()
 
