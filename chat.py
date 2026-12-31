@@ -1521,43 +1521,48 @@ def abrir_navegador():
     print("[NAVEGADOR] Chrome selecionado:", chrome_bin)
     testar_chrome_independente(chrome_bin)
 
-    # Um Chrome sem --headless precisa de um display. Em hospedagens sem
-    # desktop, tenta criar uma tela virtual Xvfb, se o pacote estiver disponível.
+    # Usa display gráfico quando disponível. Em hospedagens sem DISPLAY e
+    # sem Xvfb, inicia em headless moderno para manter o Selenium funcional.
+    # Headless não oculta a automação nem garante aceitação do login pelo Google.
     ambiente_chrome = os.environ.copy()
     display_configurado = ambiente_chrome.get("DISPLAY", "").strip()
     display_forcado = os.environ.get("CHROME_DISPLAY", "").strip()
+    modo_headless = os.environ.get("CHROME_HEADLESS", "").strip().lower() in (
+        "1", "true", "yes", "sim"
+    )
+
     if display_forcado:
         ambiente_chrome["DISPLAY"] = display_forcado
         display_configurado = display_forcado
 
     if not display_configurado:
         xvfb_bin = shutil.which("Xvfb")
-        if not xvfb_bin:
-            raise RuntimeError(
-                "Chrome normal precisa de uma tela gráfica, mas DISPLAY e Xvfb "
-                "não estão disponíveis. Instale/habilite Xvfb na hospedagem ou "
-                "configure CHROME_DISPLAY para uma sessão gráfica existente."
+        if xvfb_bin:
+            display_numero = os.environ.get("CHROME_X_DISPLAY", ":99").strip() or ":99"
+            xvfb_log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "xvfb.log")
+            with open(xvfb_log, "a", encoding="utf-8") as log:
+                xvfb_process = subprocess.Popen(
+                    [
+                        xvfb_bin, display_numero, "-screen", "0", "1280x900x24",
+                        "-nolisten", "tcp", "-ac"
+                    ],
+                    stdout=log,
+                    stderr=log,
+                    env=ambiente_chrome
+                )
+            time.sleep(1)
+            if xvfb_process.poll() is not None:
+                raise RuntimeError(
+                    "Xvfb encerrou ao iniciar. Consulte o arquivo xvfb.log."
+                )
+            ambiente_chrome["DISPLAY"] = display_numero
+            print("[NAVEGADOR] Tela gráfica virtual iniciada:", display_numero)
+        else:
+            modo_headless = True
+            print(
+                "[NAVEGADOR] DISPLAY e Xvfb indisponíveis. "
+                "Usando Chrome headless moderno."
             )
-
-        display_numero = os.environ.get("CHROME_X_DISPLAY", ":99").strip() or ":99"
-        xvfb_log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "xvfb.log")
-        with open(xvfb_log, "a", encoding="utf-8") as log:
-            xvfb_process = subprocess.Popen(
-                [
-                    xvfb_bin, display_numero, "-screen", "0", "1280x900x24",
-                    "-nolisten", "tcp", "-ac"
-                ],
-                stdout=log,
-                stderr=log,
-                env=ambiente_chrome
-            )
-        time.sleep(1)
-        if xvfb_process.poll() is not None:
-            raise RuntimeError(
-                "Xvfb encerrou ao iniciar. Consulte o arquivo xvfb.log."
-            )
-        ambiente_chrome["DISPLAY"] = display_numero
-        print("[NAVEGADOR] Tela gráfica virtual iniciada:", display_numero)
     else:
         print("[NAVEGADOR] Usando display gráfico:", display_configurado)
 
@@ -1582,6 +1587,7 @@ def abrir_navegador():
         "--user-data-dir=" + PERFIL,
         "--window-size=1280,900",
         "--lang=pt-BR",
+        *(["--headless=new"] if modo_headless else []),
         "about:blank"
     ]
 
@@ -1597,7 +1603,7 @@ def abrir_navegador():
             env=ambiente_chrome
         )
 
-    print("[NAVEGADOR] Chrome iniciado sem modo headless.")
+    print("[NAVEGADOR] Chrome iniciado em modo headless." if modo_headless else "[NAVEGADOR] Chrome iniciado com interface gráfica.")
     print("[NAVEGADOR] Aguardando a porta local de depuração:", porta_debug)
 
     prazo = time.time() + 40
@@ -1640,7 +1646,7 @@ def abrir_navegador():
 
     configurar_user_agent()
 
-    print("[NAVEGADOR] Selenium conectado ao Chrome normal.")
+    print("[NAVEGADOR] Selenium conectado ao Chrome headless." if modo_headless else "[NAVEGADOR] Selenium conectado ao Chrome com interface gráfica.")
     print("[NAVEGADOR] Perfil persistente:", PERFIL)
     return driver
 
