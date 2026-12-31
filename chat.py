@@ -326,13 +326,17 @@ PERFIL = os.path.expanduser(
     "~/youtube-client/perfis/conta1"
 )
 
-CHROMIUM = (
-    "/data/data/com.termux/files/usr/bin/chromium-browser"
-)
+# Caminhos opcionais para instalações manuais. Se vazios, o Selenium
+# procura um navegador no sistema e pode baixar Chrome for Testing automaticamente.
+CHROMIUM = os.environ.get("CHROMIUM_PATH", "").strip() or None
+CHROMEDRIVER = os.environ.get("CHROMEDRIVER_PATH", "").strip() or None
 
-CHROMEDRIVER = (
-    "/data/data/com.termux/files/usr/bin/chromedriver"
+# Cache persistente do Selenium Manager (navegador e driver baixados).
+SE_CACHE_PATH = os.environ.get(
+    "SE_CACHE_PATH",
+    os.path.join(os.path.expanduser("~"), ".cache", "selenium")
 )
+os.environ.setdefault("SE_CACHE_PATH", SE_CACHE_PATH)
 
 VERSAO = "156.0.8078.79"
 
@@ -1177,13 +1181,42 @@ def abrir_navegador():
 
     global driver
 
-    print("[NAVEGADOR] Iniciando Chromium...")
+    print("[NAVEGADOR] Preparando navegador com Selenium Manager...")
 
     os.makedirs(PERFIL, exist_ok=True)
+    os.makedirs(SE_CACHE_PATH, exist_ok=True)
 
     opcoes = Options()
 
-    opcoes.binary_location = CHROMIUM
+    # Permite informar um Chromium próprio pelas variáveis da hospedagem.
+    if CHROMIUM:
+        if not os.path.isfile(CHROMIUM):
+            raise FileNotFoundError(
+                f"CHROMIUM_PATH aponta para um arquivo inexistente: {CHROMIUM}"
+            )
+        opcoes.binary_location = CHROMIUM
+    else:
+        # Aproveita um navegador já instalado, se existir.
+        for nome_binario in (
+            "chromium", "chromium-browser", "google-chrome",
+            "google-chrome-stable", "chrome"
+        ):
+            encontrado = shutil.which(nome_binario)
+            if encontrado:
+                opcoes.binary_location = encontrado
+                print(f"[NAVEGADOR] Navegador encontrado: {encontrado}")
+                break
+
+    # Se não houver navegador no container, Selenium Manager baixa
+    # Chrome for Testing estável e o ChromeDriver compatível.
+    if not opcoes.binary_location:
+        versao = os.environ.get("SE_BROWSER_VERSION", "stable").strip() or "stable"
+        opcoes.browser_version = versao
+        print(
+            "[NAVEGADOR] Nenhum Chromium local encontrado. "
+            f"O Selenium Manager tentará baixar Chrome for Testing ({versao}) "
+            "e o ChromeDriver correspondente."
+        )
 
     opcoes.add_argument("--headless=new")
     opcoes.add_argument("--no-sandbox")
@@ -1198,22 +1231,20 @@ def abrir_navegador():
         "--user-data-dir=" + PERFIL
     )
 
-    caminho_driver = (
-        CHROMEDRIVER
-        if os.path.exists(CHROMEDRIVER)
-        else shutil.which("chromedriver")
-    )
-
-    if not caminho_driver:
-
-        raise FileNotFoundError(
-            "ChromeDriver não encontrado."
+    if CHROMEDRIVER:
+        if not os.path.isfile(CHROMEDRIVER):
+            raise FileNotFoundError(
+                f"CHROMEDRIVER_PATH aponta para um arquivo inexistente: {CHROMEDRIVER}"
+            )
+        print(f"[NAVEGADOR] Usando ChromeDriver manual: {CHROMEDRIVER}")
+        driver = webdriver.Chrome(
+            service=Service(CHROMEDRIVER),
+            options=opcoes
         )
-
-    driver = webdriver.Chrome(
-        service=Service(caminho_driver),
-        options=opcoes
-    )
+    else:
+        # Sem Service explícito: ativa o Selenium Manager integrado ao Selenium.
+        # Ele resolve/baixa o driver e, se necessário, também o navegador.
+        driver = webdriver.Chrome(options=opcoes)
 
     driver.set_page_load_timeout(60)
 
