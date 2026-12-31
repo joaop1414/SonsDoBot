@@ -1,0 +1,8 @@
+Flask
+flask-sock
+requests
+pytchat
+selenium
+firebase-admin
+cryptography
+python-dotenv
