@@ -297,6 +297,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.common.exceptions import TimeoutException, ElementClickInterceptedException
 
 
@@ -4030,7 +4031,7 @@ input{background:#101722;color:white;border:1px solid #46516a}button{border:0;ba
 header{padding:12px 16px;background:#1b2130;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 button,input{padding:9px;border-radius:7px;border:1px solid #46516a;background:#202a3d;color:white}
 button{cursor:pointer}main{padding:12px;max-width:1200px;margin:auto}
-#tela{display:block;width:100%;height:auto;max-height:75vh;object-fit:contain;background:#080a0f;border:1px solid #46516a;cursor:crosshair;touch-action:none}
+#tela{display:block;width:auto;height:auto;max-width:100%;max-height:75vh;object-fit:contain;background:#080a0f;border:1px solid #46516a;cursor:crosshair;touch-action:none;margin:0 auto}
 .barra{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.barra input{flex:1;min-width:180px}
 #texto{min-width:200px;flex:1}#status{color:#aeb9ca;margin:8px 0}
 </style></head><body>
@@ -4052,7 +4053,7 @@ async function acao(dados){
 function atualizar(){if(!atualizando){atualizando=true;tela.src="/controle/tela?t="+Date.now();}}
 tela.onload=()=>{atualizando=false;};tela.onerror=()=>{atualizando=false;statusEl.textContent="Não foi possível capturar a tela.";};
 setInterval(atualizar,1200);
-tela.addEventListener("click",async e=>{const r=tela.getBoundingClientRect();try{await acao({acao:"click",x:(e.clientX-r.left)*window.innerWidth/r.width,y:(e.clientY-r.top)*window.innerHeight/r.height});}catch(x){statusEl.textContent=x.message;}});
+tela.addEventListener("click",async e=>{const r=tela.getBoundingClientRect();if(!tela.naturalWidth||!tela.naturalHeight)return;const x=Math.round((e.clientX-r.left)*tela.naturalWidth/r.width);const y=Math.round((e.clientY-r.top)*tela.naturalHeight/r.height);try{await acao({acao:"click",x,y});}catch(x){statusEl.textContent=x.message;}});
 tela.addEventListener("wheel",async e=>{e.preventDefault();try{await acao({acao:"scroll",delta:e.deltaY});}catch(x){statusEl.textContent=x.message;}},{passive:false});
 document.getElementById("digitar").onclick=async()=>{try{await acao({acao:"type",texto:document.getElementById("texto").value});document.getElementById("texto").value="";}catch(x){statusEl.textContent=x.message;}};
 document.getElementById("abrir").onclick=async()=>{try{await acao({acao:"navigate",url:document.getElementById("url").value});}catch(x){statusEl.textContent=x.message;}};
@@ -4112,10 +4113,21 @@ def selenium_controle_acao():
             if acao == "click":
                 x = max(0, min(int(float(dados.get("x", 0))), driver.execute_script("return window.innerWidth") - 1))
                 y = max(0, min(int(float(dados.get("y", 0))), driver.execute_script("return window.innerHeight") - 1))
-                driver.execute_script(
-                    "const e=document.elementFromPoint(arguments[0],arguments[1]);"
-                    "if(e){e.focus();e.click();}", x, y
+                elemento = driver.execute_script(
+                    "return document.elementFromPoint(arguments[0], arguments[1]);", x, y
                 )
+                if elemento is None:
+                    return Response("Nenhum elemento encontrado nessa posição.", status=400)
+                ret = driver.execute_script(
+                    "const r=arguments[0].getBoundingClientRect();"
+                    "return {left:r.left,top:r.top,width:r.width,height:r.height};",
+                    elemento
+                )
+                desloc_x = x - ret["left"] - (ret["width"] / 2)
+                desloc_y = y - ret["top"] - (ret["height"] / 2)
+                ActionChains(driver).move_to_element_with_offset(
+                    elemento, desloc_x, desloc_y
+                ).click().perform()
             elif acao == "type":
                 texto = str(dados.get("texto", ""))[:2000]
                 driver.switch_to.active_element.send_keys(texto)
