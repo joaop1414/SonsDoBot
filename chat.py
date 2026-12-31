@@ -1,5 +1,7 @@
 
 import os
+import platform
+import sys
 
 from dotenv import load_dotenv
 
@@ -5272,6 +5274,16 @@ def encerrar():
 # ============================================================
 
 def main():
+
+    # Diagnóstico do ambiente: ajuda a escolher o pacote correto do Chrome.
+    arquitetura = platform.machine() or "desconhecida"
+    sistema = platform.system() or "desconhecido"
+    bits = f"{8 * __import__('struct').calcsize('P')}-bit"
+    print(f"[SISTEMA] Plataforma: {sistema}")
+    print(f"[SISTEMA] Arquitetura: {arquitetura}")
+    print(f"[SISTEMA] Ambiente: {platform.platform()}")
+    print(f"[SISTEMA] Python: {sys.version.split()[0]} ({bits})")
+    print(f"[SISTEMA] Processador: {platform.processor() or 'não informado pelo sistema'}")
 
     print("======================================")
     print("       YOUTUBE CHAT BOT")
