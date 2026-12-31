@@ -1180,6 +1180,59 @@ def configurar_user_agent():
 # CHROMIUM
 # ============================================================
 
+def preparar_chrome_enviado():
+    """
+    Procura os dois ZIPs enviados pelo gerenciador de arquivos da hospedagem
+    na raiz do projeto, extrai-os em uma pasta própria e retorna os binários.
+    """
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    chrome_zip = os.path.join(base_dir, "chrome-linux64.zip")
+    driver_zip = os.path.join(base_dir, "chromedriver-linux64.zip")
+
+    if not (os.path.isfile(chrome_zip) and os.path.isfile(driver_zip)):
+        faltando = []
+        if not os.path.isfile(chrome_zip):
+            faltando.append("chrome-linux64.zip")
+        if not os.path.isfile(driver_zip):
+            faltando.append("chromedriver-linux64.zip")
+        print(
+            "[NAVEGADOR] Pacotes enviados não encontrados na raiz "
+            f"({', '.join(faltando)}). Será usado o método automático."
+        )
+        return None, None
+
+    destino = os.path.join(base_dir, "chrome-for-testing-uploaded")
+    chrome_bin = os.path.join(destino, "chrome-linux64", "chrome")
+    driver_bin = os.path.join(destino, "chromedriver-linux64", "chromedriver")
+
+    if not (os.path.isfile(chrome_bin) and os.path.isfile(driver_bin)):
+        os.makedirs(destino, exist_ok=True)
+        print("[NAVEGADOR] Extraindo os ZIPs enviados na raiz do projeto...")
+        for caminho_zip in (chrome_zip, driver_zip):
+            with zipfile.ZipFile(caminho_zip, "r") as pacote:
+                raiz = os.path.realpath(destino)
+                for membro in pacote.infolist():
+                    caminho_final = os.path.realpath(
+                        os.path.join(destino, membro.filename)
+                    )
+                    if caminho_final != raiz and not caminho_final.startswith(raiz + os.sep):
+                        raise RuntimeError(
+                            f"Arquivo ZIP contém caminho inseguro: {membro.filename}"
+                        )
+                pacote.extractall(destino)
+
+    for executavel in (chrome_bin, driver_bin):
+        if not os.path.isfile(executavel):
+            raise FileNotFoundError(
+                f"Não encontrei o executável esperado após extrair os ZIPs: {executavel}"
+            )
+        os.chmod(executavel, os.stat(executavel).st_mode | 0o111)
+
+    print(f"[NAVEGADOR] Chrome enviado encontrado: {chrome_bin}")
+    print(f"[NAVEGADOR] ChromeDriver enviado encontrado: {driver_bin}")
+    return chrome_bin, driver_bin
+
+
 def baixar_arquivo_chrome(url, destino, descricao):
     """Baixa um arquivo grande em blocos e só publica o arquivo quando completo."""
     temporario = destino + ".part"
@@ -1271,10 +1324,18 @@ def abrir_navegador():
 
     global driver
 
-    print("[NAVEGADOR] Preparando navegador com Selenium Manager...")
+    print("[NAVEGADOR] Preparando navegador...")
 
     os.makedirs(PERFIL, exist_ok=True)
     os.makedirs(SE_CACHE_PATH, exist_ok=True)
+
+    # Prioriza os ZIPs enviados pelo usuário na raiz do projeto.
+    if not CHROMIUM or not CHROMEDRIVER:
+        chrome_enviado, driver_enviado = preparar_chrome_enviado()
+        if chrome_enviado and not CHROMIUM:
+            CHROMIUM = chrome_enviado
+        if driver_enviado and not CHROMEDRIVER:
+            CHROMEDRIVER = driver_enviado
 
     opcoes = Options()
 
