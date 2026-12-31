@@ -1342,7 +1342,7 @@ def baixar_chrome_for_testing():
 
 def abrir_navegador():
 
-    global driver
+    global driver, CHROMIUM, CHROMEDRIVER
 
     print("[NAVEGADOR] Preparando navegador...")
 
@@ -5383,6 +5383,15 @@ def main():
         # O painel e a fonte do OBS ficam disponíveis antes de qualquer
         # espera por uma transmissão. O primeiro GET /obs?v=ID seleciona a live.
         iniciar_flask()
+
+        # Inicia o Chromium assim que o bot sobe, sem esperar o OBS informar
+        # o ID da live. Quando o OBS enviar o ID, o navegador abrirá o live chat.
+        try:
+            abrir_navegador()
+            print("[NAVEGADOR] Navegador iniciado automaticamente na inicialização.")
+        except Exception as erro_navegador:
+            print("[NAVEGADOR] Falha na abertura inicial; haverá nova tentativa ao receber a live:", erro_navegador)
+
         print(f"[LIVE] Aguardando o OBS informar a transmissão pela porta {FLASK_PORTA}...")
         print(f"[OBS] Configure a fonte de navegador com a URL: http://SEU_HOST:{FLASK_PORTA}/obs?v=ID_DA_LIVE")
 
