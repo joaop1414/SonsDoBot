@@ -223,13 +223,10 @@ sorteio_ativo = False
 sorteio_premio = 0
 sorteio_participantes = {}
 sorteio_fim_timestamp = None
-sorteio_mensagem_fixa_anterior = None
-sorteio_mensagem_fixa_atual = None
 lock_sorteio = threading.Lock()
 atividade_live = {}
 comandos_live = {}
 lock_atividade = threading.Lock()
-mensagem_fixa_manual = None
 
 bot_pausado = False
 usuarios_bloqueados_tts = set()
@@ -408,220 +405,6 @@ def monitorar_tempo_sorteio(fim):
             comando_admin_sorteio("encerrar", "Temporizador", SORTEIO_ADMIN_CHANNEL_ID)
             return
         time.sleep(min(1, max(0.1, restante)))
-
-
-def mensagem_pinned_atual():
-    if not driver:
-        return None
-    try:
-        for seletor in ("yt-live-chat-banner-renderer", "yt-live-chat-pinned-message-renderer", "#pinned-message"):
-            for el in driver.find_elements(By.CSS_SELECTOR, seletor):
-                if not el.is_displayed():
-                    continue
-                texto = driver.execute_script("""
-                    const raiz = arguments[0];
-                    for (const seletor of ['#message', '#content', '#text', 'yt-formatted-string']) {
-                        const item = raiz.querySelector(seletor);
-                        if (item && item.innerText && item.innerText.trim()) return item.innerText.trim();
-                    }
-                    return raiz.innerText || '';
-                """, el)
-                linhas = [x.strip() for x in str(texto or "").splitlines() if len(x.strip()) >= 4]
-                if linhas:
-                    return max(linhas, key=len)
-    except Exception as erro:
-        print("[FIXAR] Não consegui ler mensagem fixada:", erro)
-    return None
-
-
-def clicar_elemento_youtube(elemento):
-    if elemento is None:
-        return False
-    try:
-        driver.execute_script("arguments[0].scrollIntoView({block:'center'});", elemento)
-        driver.execute_script("""
-            const el = arguments[0];
-            for (const tipo of ['mouseover','mouseenter','pointerover','pointerenter']) {
-                el.dispatchEvent(new MouseEvent(tipo,{bubbles:true,composed:true,view:window}));
-            }
-        """, elemento)
-        time.sleep(0.3)
-        elemento.click()
-        return True
-    except Exception as erro:
-        print('[FIXAR] Clique normal falhou:', erro)
-        try:
-            driver.execute_script('arguments[0].click();', elemento)
-            return True
-        except Exception as erro2:
-            print('[FIXAR] Clique JS falhou:', erro2)
-            return False
-
-def fixar_mensagem_chat(texto):
-    if not driver:
-        return False
-    try:
-        alvo = None
-        linhas = [x.strip() for x in texto.splitlines() if len(x.strip()) >= 4]
-        limite = time.time() + 10
-        while time.time() < limite and alvo is None:
-            mensagens = driver.find_elements(By.CSS_SELECTOR, "yt-live-chat-text-message-renderer")
-            for msg in reversed(mensagens):
-                conteudo = msg.text or ""
-                if texto.strip() in conteudo or any(x in conteudo for x in linhas):
-                    alvo = msg
-                    break
-            if alvo is None:
-                time.sleep(0.25)
-        if alvo is None:
-            print("[FIXAR] Não encontrei a mensagem enviada no chat.")
-            return False
-
-        # O botão de três pontos fica dentro do renderer da mensagem. Em algumas
-        # versões do YouTube o alvo clicável é o div interno que contém o SVG.
-        # O YouTube oculta os três pontos até o mouse passar pela mensagem.
-        driver.execute_script("""
-            const el = arguments[0];
-            el.scrollIntoView({block:'center', inline:'nearest'});
-            const rect = el.getBoundingClientRect();
-            const x = rect.left + Math.min(rect.width / 2, 100);
-            const y = rect.top + rect.height / 2;
-            for (const tipo of ['mousemove','mouseover','mouseenter','pointerover']) {
-                el.dispatchEvent(new MouseEvent(tipo,{bubbles:true,composed:true,view:window,clientX:x,clientY:y}));
-            }
-        """, alvo)
-        time.sleep(0.4)
-        menu = None
-        seletores_menu = (
-            "#menu-button #button", "#menu #button",
-            "#menu-button", "#menu yt-icon-button",
-            "#menu [role='button']"
-        )
-        limite_hover = time.time() + 2
-        while time.time() < limite_hover and menu is None:
-            for seletor in seletores_menu:
-                candidatos = alvo.find_elements(By.CSS_SELECTOR, seletor)
-                menu = next((x for x in candidatos if x.is_displayed()), None)
-                if menu is not None:
-                    break
-            if menu is None:
-                time.sleep(0.1)
-        if menu is None:
-            print("[FIXAR] Não encontrei o botão de opções (três pontos) da mensagem.")
-            return False
-        if not clicar_elemento_youtube(menu):
-            print("[FIXAR] Não consegui abrir o menu da mensagem.")
-            return False
-        time.sleep(0.5)
-
-        # O menu aberto usa ytd-menu-service-item-renderer. Procuramos o texto
-        # visível exatamente como no HTML informado: .text-wrapper > .title.
-        opcao = None
-        limite_menu = time.time() + 4
-        while time.time() < limite_menu and opcao is None:
-            candidatos = driver.find_elements(By.CSS_SELECTOR,
-                "ytd-menu-service-item-renderer, tp-yt-paper-item")
-            for item in candidatos:
-                if not item.is_displayed():
-                    continue
-                titulo = item.find_elements(By.CSS_SELECTOR,
-                    ".text-wrapper yt-formatted-string.title, .text-wrapper, yt-formatted-string.title")
-                rotulo = " ".join((x.text or "").strip() for x in titulo) or (item.text or "")
-                rotulo = normalizar_texto(rotulo)
-                if "fixar mensagem" in rotulo and "desafixar" not in rotulo:
-                    opcao = item
-                    break
-            if opcao is None:
-                time.sleep(0.2)
-        if opcao is None:
-            print("[FIXAR] O menu abriu, mas a opção 'Fixar mensagem' não apareceu.")
-            return False
-        if not clicar_elemento_youtube(opcao):
-            print("[FIXAR] Não consegui clicar em 'Fixar mensagem'.")
-            return False
-        time.sleep(0.6)
-
-        # Se já havia uma mensagem fixada, o YouTube pode solicitar confirmação.
-        for _ in range(15):
-            dialogos = driver.find_elements(By.CSS_SELECTOR,
-                "yt-confirm-dialog-renderer, tp-yt-paper-dialog, ytd-popup-container")
-            confirmado = False
-            for dialogo in dialogos:
-                if not dialogo.is_displayed():
-                    continue
-                botoes = dialogo.find_elements(By.CSS_SELECTOR,
-                    "button, tp-yt-paper-button, yt-button-shape button")
-                for botao in botoes:
-                    if not botao.is_displayed():
-                        continue
-                    rotulo = normalizar_texto((botao.text or "") + " " + (botao.get_attribute("aria-label") or ""))
-                    if any(p in rotulo for p in ("fixar", "substituir", "confirmar")):
-                        clicar_elemento_youtube(botao)
-                        confirmado = True
-                        break
-                if confirmado:
-                    break
-            if confirmado:
-                time.sleep(0.6)
-                break
-            time.sleep(0.15)
-
-        # Confirmação visual: o texto do banner fixado deve conter parte da mensagem.
-        banner = mensagem_pinned_atual()
-        if banner and any(x in banner for x in linhas):
-            print("[FIXAR] Mensagem fixada e confirmada.")
-            return True
-        # Alguns layouts não expõem o texto do banner ao Selenium; o clique e
-        # a confirmação foram executados, mas registramos a limitação no log.
-        print("[FIXAR] A ação foi enviada; não consegui confirmar o banner fixado.")
-        return True
-    except Exception as erro:
-        print("[FIXAR] Falha ao fixar:", erro)
-        return False
-
-
-def desafixar_mensagem_chat():
-    if not driver:
-        return False
-    try:
-        menus = driver.find_elements(By.CSS_SELECTOR, "yt-live-chat-banner-renderer #menu button, yt-live-chat-banner-renderer #menu yt-icon-button")
-        if not menus:
-            return False
-        driver.execute_script("arguments[0].click();", menus[0])
-        time.sleep(0.25)
-        opcoes = driver.find_elements(By.CSS_SELECTOR, "tp-yt-paper-item, ytd-menu-service-item-renderer")
-        opcao = next((x for x in opcoes if x.is_displayed() and ("desafixar" in normalizar_texto(x.text) or "remover mensagem fixada" in normalizar_texto(x.text))), None)
-        if opcao is None:
-            return False
-        driver.execute_script("arguments[0].click();", opcao)
-        return True
-    except Exception as erro:
-        print("[FIXAR] Falha ao desafixar:", erro)
-        return False
-
-
-def comando_mensagem_fixa(argumento, nome_admin):
-    global mensagem_fixa_manual
-    texto = argumento.strip()
-    if not texto:
-        enviar_mensagem("Uso: .mensagemfixa texto | .mensagemfixa remover")
-        return
-    if normalizar_texto(texto) in {"remover", "limpar", "desafixar"}:
-        if desafixar_mensagem_chat():
-            mensagem_fixa_manual = None
-            enviar_mensagem("Mensagem fixada removida.")
-        else:
-            enviar_mensagem("Não consegui remover a mensagem fixada; verifique as permissões do canal.")
-        return
-    if len(texto) > 180:
-        enviar_mensagem(f"{nome_admin}, a mensagem fixa precisa ter até 180 caracteres.")
-        return
-    if enviar_mensagem(texto):
-        if fixar_mensagem_chat(texto):
-            mensagem_fixa_manual = texto
-            enviar_mensagem("Mensagem fixada no chat.")
-        else:
-            enviar_mensagem("A mensagem foi enviada, mas não consegui fixá-la automaticamente.")
 
 
 # ============================================================
@@ -1662,7 +1445,7 @@ def comando_help(channel_id, nome, is_owner=False):
         comandos += (
             " | .8ball pergunta | .ppt pedra/papel/tesoura | .tapar usuario | .topmoedas | "
         ".transferir usuario quantidade | .maisativo | .ttsmaisusado | .comandomaisusado | "
-        ".resumoatividadelive | ADMIN: .mensagemfixa texto | "
+        ".resumoatividadelive | "
         ".sorteio iniciar MOEDAS/tempo 5min/encerrar/cancelar/status/participantes/adicionar/remover | "
             ".darmoedas usuario quantidade | .tirarmoedas usuario quantidade | "
             ".botstatus | .botpausar | .botcontinuar | .botanuncio mensagem | "
@@ -4265,13 +4048,6 @@ def processar_eventos_chat():
                     enviar_mensagem(f"{nome}, somente o canal autorizado pode controlar o sorteio global.")
                 else:
                     comando_sorteio(channel_id, nome)
-
-            elif comando == ".mensagemfixa" or comando.startswith(".mensagemfixa "):
-                if is_owner:
-                    argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
-                    comando_mensagem_fixa(argumento, nome)
-                else:
-                    enviar_mensagem(f"{nome}, somente o dono da live pode usar esse comando.")
 
             elif comando in {".botstatus", ".botpausar", ".botcontinuar"}:
                 if is_owner:
