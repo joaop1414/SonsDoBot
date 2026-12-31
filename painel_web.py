@@ -115,7 +115,7 @@ def cadastro():
         nome = request.form.get("nome", "").strip()[:60]
         email = request.form.get("email", "").strip().lower()[:190]
         senha = request.form.get("senha", "")
-        if not nome or not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", email) or len(senha) < 10:
+        if not nome or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(senha) < 10:
             flash("Informe nome, e-mail válido e senha com pelo menos 10 caracteres.")
         else:
             senha_hash, salt = _hash_senha(senha)
@@ -131,7 +131,7 @@ def cadastro():
                 return redirect(url_for("painel.painel_usuario"))
             except sqlite3.IntegrityError:
                 flash("Esse e-mail já está cadastrado.")
-    html = """<section><h2>Criar conta</h2><form method="post"><input type="hidden" name="_csrf" value="{{csrf}}"><input type="hidden" name="_csrf" value="{{csrf}}">
+    html = """<section><h2>Criar conta</h2><form method="post"><input type="hidden" name="_csrf" value="{{csrf}}">
     <label>Nome</label><input name="nome" maxlength="60" required>
     <label>E-mail</label><input name="email" type="email" required>
     <label>Senha (mínimo 10 caracteres)</label><input name="senha" type="password" minlength="10" required>
