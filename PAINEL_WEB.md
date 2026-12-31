@@ -18,6 +18,22 @@ Configure antes de publicar:
 
 A biblioteca `cryptography` precisa estar instalada para criptografar e descriptografar as chaves Fish Audio. O painel recusa salvar a chave se `SONS_SECRET_KEY` não estiver configurada.
 
+## Chave Fish Audio com dotenv
+
+O `chat.py` carrega automaticamente um arquivo `.env` localizado na mesma pasta do script. Para configurar:
+
+1. Copie `.env.example` para `.env`.
+2. Edite `.env` e substitua `COLOQUE_SUA_CHAVE_AQUI` pela sua chave Fish Audio.
+3. Instale as dependências com `pip install -r requirements.txt`.
+
+Exemplo do conteúdo de `.env`:
+
+```env
+FISH_API_KEY=sua_chave_real_aqui
+```
+
+O arquivo `.env` está no `.gitignore` e não deve ser enviado ao GitHub. O repositório contém somente `.env.example`, sem nenhuma chave real. Na Altare, também é possível definir `FISH_API_KEY` diretamente nas variáveis de ambiente; elas têm prioridade sobre o valor do arquivo `.env`.
+
 ## Observações importantes
 
 As senhas são armazenadas com PBKDF2-HMAC-SHA256 e salt individual. As chaves Fish Audio são criptografadas no servidor; nunca são devolvidas ao navegador. A base SQLite precisa estar em disco persistente e com acesso restrito ao processo do bot.
