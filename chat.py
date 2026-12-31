@@ -1592,26 +1592,92 @@ def abrir_chat(live_id=None):
 
     print("[CHAT] Abrindo:", url)
 
-    driver.get(url)
+    try:
+        driver.get(url)
 
-    espera = WebDriverWait(driver, 40)
-
-    espera.until(
-        EC.presence_of_element_located(
-            (By.CSS_SELECTOR, SELETOR_CAMPO)
+        # O YouTube altera a estrutura interna do campo de mensagem.
+        # Testa seletores compatíveis, em vez de depender de um único DOM.
+        seletores_campo = (
+            SELETOR_CAMPO,
+            "yt-live-chat-message-input-renderer #input[contenteditable='true']",
+            "yt-live-chat-text-input-field-renderer #input[contenteditable='true']",
+            "#input[contenteditable='true']",
+            "[contenteditable='true'][aria-label]"
         )
-    )
 
-    espera.until(
-        EC.presence_of_element_located(
-            (By.CSS_SELECTOR, "#send-button")
-        )
-    )
+        def localizar_campo(navegador):
+            for seletor in seletores_campo:
+                try:
+                    elemento = navegador.find_element(By.CSS_SELECTOR, seletor)
+                    if elemento.is_displayed():
+                        return elemento
+                except Exception:
+                    continue
+            return False
 
-    print("[CHAT] Página carregada.")
-    print("[CHAT] Título:", driver.title)
-    print("[CHAT] URL atual:", driver.current_url)
-    print("[CHAT] Campo de mensagem pronto!")
+        espera = WebDriverWait(driver, 45, poll_frequency=0.5)
+        campo = espera.until(localizar_campo)
+
+        # O botão pode aparecer um pouco depois do campo.
+        try:
+            WebDriverWait(driver, 20, poll_frequency=0.5).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, "#send-button"))
+            )
+        except TimeoutException:
+            print("[CHAT] Campo de mensagem encontrado, mas #send-button não apareceu.")
+            print("[CHAT] Isso pode indicar chat somente leitura, restrição da conta ou mudança no DOM.")
+
+        print("[CHAT] Página carregada.")
+        print("[CHAT] Título:", driver.title)
+        print("[CHAT] URL atual:", driver.current_url)
+        print("[CHAT] Seletor do campo:", next(
+            (sel for sel in seletores_campo
+             if driver.execute_script(
+                 "return !!document.querySelector(arguments[0])", sel
+             )),
+            "localizado por seletor alternativo"
+        ))
+        print("[CHAT] Campo de mensagem pronto!")
+        return campo
+
+    except Exception as erro:
+        # Registra evidências úteis para diferenciar login, live encerrada,
+        # chat desativado, bloqueio do YouTube e seletor incompatível.
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        try:
+            titulo = driver.title
+        except Exception:
+            titulo = "(indisponível)"
+        try:
+            url_atual = driver.current_url
+        except Exception:
+            url_atual = "(indisponível)"
+        try:
+            texto_pagina = driver.find_element(By.TAG_NAME, "body").text[:5000]
+        except Exception:
+            texto_pagina = "(texto da página indisponível)"
+        try:
+            caminho_print = os.path.join(base_dir, "youtube-chat-open-error.png")
+            driver.save_screenshot(caminho_print)
+            print("[CHAT/DEBUG] Screenshot salvo em:", caminho_print)
+        except Exception as erro_print:
+            print("[CHAT/DEBUG] Não foi possível salvar screenshot:", erro_print)
+        try:
+            caminho_html = os.path.join(base_dir, "youtube-chat-open-error.html")
+            with open(caminho_html, "w", encoding="utf-8") as arquivo:
+                arquivo.write(driver.page_source)
+            print("[CHAT/DEBUG] HTML salvo em:", caminho_html)
+        except Exception as erro_html:
+            print("[CHAT/DEBUG] Não foi possível salvar HTML:", erro_html)
+
+        raise RuntimeError(
+            "Falha ao preparar o chat do YouTube."
+            + "\\nEtapa: abertura/espera pelos elementos do chat."
+            + "\\nTítulo: " + str(titulo)
+            + "\\nURL final: " + str(url_atual)
+            + "\\nTexto visível da página: " + str(texto_pagina)
+            + "\\nErro original: " + repr(erro)
+        ) from erro
 
 
 # ============================================================
