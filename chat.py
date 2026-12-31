@@ -13,6 +13,7 @@ import threading
 import requests
 import pytchat
 import shutil
+import zipfile
 import itertools
 import random
 import re
@@ -1177,6 +1178,93 @@ def configurar_user_agent():
 # CHROMIUM
 # ============================================================
 
+def baixar_arquivo_chrome(url, destino, descricao):
+    """Baixa um arquivo grande em blocos e só publica o arquivo quando completo."""
+    temporario = destino + ".part"
+    os.makedirs(os.path.dirname(destino), exist_ok=True)
+    try:
+        with sessao.get(url, stream=True, timeout=(30, 240)) as resposta:
+            resposta.raise_for_status()
+            total = int(resposta.headers.get("Content-Length", 0) or 0)
+            recebido = 0
+            with open(temporario, "wb") as arquivo:
+                for bloco in resposta.iter_content(chunk_size=1024 * 1024):
+                    if not bloco:
+                        continue
+                    arquivo.write(bloco)
+                    recebido += len(bloco)
+            if total and recebido != total:
+                raise RuntimeError(
+                    f"Download incompleto de {descricao}: {recebido}/{total} bytes."
+                )
+        os.replace(temporario, destino)
+        print(f"[NAVEGADOR] {descricao} baixado ({recebido} bytes).")
+    finally:
+        if os.path.exists(temporario):
+            try:
+                os.remove(temporario)
+            except OSError:
+                pass
+
+
+def baixar_chrome_for_testing():
+    """Obtém navegador e driver oficiais quando o Selenium Manager falha."""
+    arquitetura = os.uname().machine.lower() if hasattr(os, "uname") else ""
+    if arquitetura not in ("x86_64", "amd64"):
+        raise RuntimeError(
+            f"Fallback Chrome for Testing não oferece suporte automático à arquitetura {arquitetura!r}."
+        )
+
+    print("[NAVEGADOR] Tentando baixar navegador e driver diretamente do Google...")
+    indice_url = (
+        "https://googlechromelabs.github.io/chrome-for-testing/"
+        "last-known-good-versions-with-downloads.json"
+    )
+    resposta = sessao.get(indice_url, timeout=30)
+    resposta.raise_for_status()
+    dados = resposta.json()
+    estavel = dados["channels"]["Stable"]
+    versao = estavel["version"]
+    downloads = estavel["downloads"]
+    chrome_url = next(
+        item["url"] for item in downloads["chrome"]
+        if item["platform"] == "linux64"
+    )
+    driver_url = next(
+        item["url"] for item in downloads["chromedriver"]
+        if item["platform"] == "linux64"
+    )
+
+    pasta = os.path.join(SE_CACHE_PATH, "chrome-for-testing", versao)
+    chrome_zip = os.path.join(pasta, "chrome-linux64.zip")
+    driver_zip = os.path.join(pasta, "chromedriver-linux64.zip")
+    chrome_bin = os.path.join(pasta, "chrome-linux64", "chrome")
+    driver_bin = os.path.join(pasta, "chromedriver-linux64", "chromedriver")
+    os.makedirs(pasta, exist_ok=True)
+
+    if not (os.path.isfile(chrome_bin) and os.path.isfile(driver_bin)):
+        baixar_arquivo_chrome(chrome_url, chrome_zip, "Chrome for Testing")
+        baixar_arquivo_chrome(driver_url, driver_zip, "ChromeDriver")
+        for arquivo_zip in (chrome_zip, driver_zip):
+            with zipfile.ZipFile(arquivo_zip) as pacote:
+                pacote.extractall(pasta)
+        for executavel in (chrome_bin, driver_bin):
+            if not os.path.isfile(executavel):
+                raise FileNotFoundError(
+                    f"O pacote oficial foi extraído, mas não encontrei {executavel}."
+                )
+            os.chmod(executavel, os.stat(executavel).st_mode | 0o111)
+        for arquivo_zip in (chrome_zip, driver_zip):
+            try:
+                os.remove(arquivo_zip)
+            except OSError:
+                pass
+
+    print(f"[NAVEGADOR] Chrome for Testing {versao}: {chrome_bin}")
+    print(f"[NAVEGADOR] ChromeDriver: {driver_bin}")
+    return chrome_bin, driver_bin
+
+
 def abrir_navegador():
 
     global driver
@@ -1242,9 +1330,29 @@ def abrir_navegador():
             options=opcoes
         )
     else:
-        # Sem Service explícito: ativa o Selenium Manager integrado ao Selenium.
-        # Ele resolve/baixa o driver e, se necessário, também o navegador.
-        driver = webdriver.Chrome(options=opcoes)
+        # Primeiro tenta o Selenium Manager. Se o ambiente da hospedagem
+        # bloquear ou não conseguir obter o driver, baixa os dois binários
+        # oficiais do Chrome for Testing e tenta novamente sem o Manager.
+        try:
+            driver = webdriver.Chrome(options=opcoes)
+        except Exception as erro_manager:
+            print("[NAVEGADOR] Selenium Manager falhou:", str(erro_manager)[:1200])
+            try:
+                chrome_bin, driver_bin = baixar_chrome_for_testing()
+                opcoes.binary_location = chrome_bin
+                print("[NAVEGADOR] Tentando iniciar com os binários oficiais baixados...")
+                driver = webdriver.Chrome(
+                    service=Service(driver_bin),
+                    options=opcoes
+                )
+            except Exception as erro_fallback:
+                raise RuntimeError(
+                    "Não foi possível iniciar o Chrome. "
+                    "Selenium Manager: "
+                    + str(erro_manager)[:700]
+                    + " | Download direto: "
+                    + str(erro_fallback)[:1200]
+                ) from erro_fallback
 
     driver.set_page_load_timeout(60)
 
