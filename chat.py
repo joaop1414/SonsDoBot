@@ -4623,6 +4623,27 @@ def preparar_leitor_selenium(live_id=None):
     iniciar_leitor_selenium()
 
 
+def preparar_navegador_envio(live_id=None):
+    """Inicia o navegador e deixa o chat aberto para enviar respostas.
+
+    A leitura continua independente e pode permanecer no Pytchat.
+    """
+    global driver
+    if driver is None:
+        abrir_navegador()
+    alvo = live_id or LIVE_ID
+    if not alvo:
+        raise RuntimeError("Nenhuma live foi informada para abrir o chat.")
+    if driver.current_url != (
+        "https://www.youtube.com/live_chat?is_popout=1&v=" + alvo
+    ):
+        abrir_chat(alvo)
+    else:
+        # Confirma que o campo de envio continua disponível.
+        encontrar_campo_mensagem()
+    print("[ENVIO] Navegador pronto para enviar mensagens.")
+
+
 def ler_chat_selenium():
     """Retira mensagens novas detectadas pelo MutationObserver."""
     if not driver:
@@ -5174,10 +5195,20 @@ def main():
         preparar_nova_live(live_id_inicial)
         print("[CONFIG] Live recebida do OBS:", LIVE_ID)
 
-        # Pytchat não depende de Chromium/ChromeDriver. O navegador só é
-        # iniciado quando Selenium foi selecionado explicitamente.
-        if str(LEITOR_CHAT).strip().lower() == "selenium":
-            preparar_leitor_selenium(LIVE_ID)
+        # O Pytchat continua fazendo a leitura principal, mas o Selenium
+        # também é necessário para enviar respostas no chat do YouTube.
+        # No modo Selenium, o mesmo navegador também recebe o observador.
+        try:
+            if str(LEITOR_CHAT).strip().lower() == "selenium":
+                preparar_leitor_selenium(LIVE_ID)
+            else:
+                preparar_navegador_envio(LIVE_ID)
+        except Exception as erro:
+            print("[ENVIO] Não foi possível iniciar o navegador:", erro)
+            print(
+                "[ENVIO] A leitura continuará pelo Pytchat, mas "
+                "as respostas no chat ficarão indisponíveis até o navegador iniciar."
+            )
 
         thread_processador = threading.Thread(
             target=processar_eventos_chat,
