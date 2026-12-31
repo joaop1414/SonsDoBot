@@ -1376,7 +1376,7 @@ def limpar_bloqueios_perfil_chrome(perfil):
 
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as arquivo:
-                argumentos = arquivo.read().decode("utf-8", errors="replace").split("\\0")
+                argumentos = arquivo.read().decode("utf-8", errors="replace").split("\0")
         except (OSError, ProcessLookupError):
             continue
 
