@@ -3943,7 +3943,7 @@ def processar_fila_tts():
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SONS_SECRET_KEY") or os.urandom(32)
-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.environ.get("SONS_COOKIE_SECURE", "1") == "1")
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.environ.get("SONS_COOKIE_SECURE", "0").strip() == "1")
 app.register_blueprint(painel)
 sock = Sock(app)
 
