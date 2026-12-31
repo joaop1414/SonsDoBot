@@ -8,7 +8,7 @@ import base64
 from functools import wraps
 from pathlib import Path
 
-from flask import Blueprint, current_app, request, session, redirect, url_for, render_template_string, flash
+from flask import Blueprint, abort, request, session, redirect, url_for, render_template_string, flash
 
 try:
     from cryptography.fernet import Fernet, InvalidToken
@@ -92,6 +92,20 @@ def _autenticado(fn):
 def _pagina(conteudo):
     return render_template_string(BASE, conteudo=conteudo)
 
+@painel.before_request
+def proteger_post():
+    if request.method == "POST":
+        token = request.form.get("_csrf", "")
+        esperado = session.get("_csrf", "")
+        if not token or not esperado or not hmac.compare_digest(token, esperado):
+            abort(403)
+
+@painel.context_processor
+def injetar_csrf():
+    if not session.get("_csrf"):
+        session["_csrf"] = secrets.token_urlsafe(32)
+    return {"csrf": session["_csrf"]}
+
 @painel.route("/cadastro", methods=["GET", "POST"])
 def cadastro():
     if request.method == "POST":
@@ -114,7 +128,7 @@ def cadastro():
                 return redirect(url_for("painel.painel_usuario"))
             except sqlite3.IntegrityError:
                 flash("Esse e-mail já está cadastrado.")
-    html = """<section><h2>Criar conta</h2><form method="post">
+    html = """<section><h2>Criar conta</h2><form method="post"><input type="hidden" name="_csrf" value="{{csrf}}">
     <label>Nome</label><input name="nome" maxlength="60" required>
     <label>E-mail</label><input name="email" type="email" required>
     <label>Senha (mínimo 10 caracteres)</label><input name="senha" type="password" minlength="10" required>
@@ -200,7 +214,7 @@ def painel_usuario():
     <h3>Vozes em português</h3>{checks("pt",pt_sel)}
     <h3>Vozes em inglês</h3>{checks("en",en_sel)}
     <button>Salvar configurações</button></form>
-    <form method="post" action="/sair"><button type="submit">Sair</button></form></section>"""
+    <form method="post" action="/sair"><input type="hidden" name="_csrf" value="{{csrf}}"><button type="submit">Sair</button></form></section>"""
     return _pagina(html)
 
 def carregar_configuracao_tts(usuario_id):
