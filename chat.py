@@ -4034,7 +4034,7 @@ button{cursor:pointer}main{padding:12px;max-width:1200px;margin:auto}
 .barra{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.barra input{flex:1;min-width:180px}
 #texto{min-width:200px;flex:1}#status{color:#aeb9ca;margin:8px 0}
 </style></head><body>
-<header><strong>Controle do Chrome / Selenium</strong><form method="post" action="/controle/sair"><button>Sair</button></form></header>
+<header><strong>Controle do Chrome / Selenium</strong><form method="post" action="/controle/sair"><input type="hidden" name="_csrf" value="__CSRF__"><button>Sair</button></form></header>
 <main><p>Clique na tela para interagir. Use o campo abaixo para digitar. A imagem atualiza automaticamente.</p>
 <div class="barra"><input id="url" placeholder="https://accounts.google.com/"><button id="abrir">Abrir endereço</button><button id="atualizar">Atualizar tela</button></div>
 <img id="tela" src="/controle/tela" alt="Tela do Chrome">
