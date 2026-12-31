@@ -1756,7 +1756,7 @@ def comando_sons(channel_id, nome):
 
 def comando_tts(channel_id, nome, argumento):
     texto = (argumento or "").strip()
-    if not FISH_API_KEY:
+    if not FISH_API_KEY and not (carregar_configuracao_tts(os.environ.get("SONS_TTS_USER_ID", "").strip()) or {}).get("api_key"):
         enviar_mensagem(f"{nome}, o TTS está temporariamente indisponível: a chave do Fish Audio não foi configurada no bot.")
         return
     if not texto:
@@ -1795,7 +1795,7 @@ def comando_tts(channel_id, nome, argumento):
 
 
 def comando_ttsconfirmar(channel_id, nome):
-    if not FISH_API_KEY:
+    if not FISH_API_KEY and not (carregar_configuracao_tts(os.environ.get("SONS_TTS_USER_ID", "").strip()) or {}).get("api_key"):
         enviar_mensagem(f"{nome}, o TTS está indisponível porque a chave do Fish Audio não foi configurada.")
         return
 
