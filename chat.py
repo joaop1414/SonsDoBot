@@ -34,6 +34,7 @@ from selenium.common.exceptions import TimeoutException, ElementClickIntercepted
 
 CANAL = "@jp1414"
 BOT_CHANNEL_ID = "UCsB0k0xMKhsbUiOqydSrUNg"
+SORTEIO_ADMIN_CHANNEL_ID = "UCc99udhXgbyA3C-nPr3D2Uw"
 LIVE_ID = None
 
 # Quando nenhum ID/link é informado na inicialização, procura
@@ -392,7 +393,7 @@ def monitorar_tempo_sorteio(fim):
         restante = fim - time.time()
         if restante <= 0:
             print("[SORTEIO] Tempo esgotado; encerrando automaticamente.")
-            comando_admin_sorteio("encerrar", "Temporizador")
+            comando_admin_sorteio("encerrar", "Temporizador", SORTEIO_ADMIN_CHANNEL_ID)
             return
         time.sleep(min(1, max(0.1, restante)))
 
@@ -2674,21 +2675,126 @@ def premiar_primeiro_espectador(channel_id, nome):
         enviar_mensagem(f"🎉 {nome} foi a primeira pessoa no chat desta live e ganhou Boost 2x grátis por 10 minutos!")
 
 
-def comando_sorteio(channel_id, nome):
-    with lock_sorteio:
-        if not sorteio_ativo:
-            enviar_mensagem(f"{nome}, não há sorteio ativo no momento.")
-            return
-        if channel_id in sorteio_participantes:
-            enviar_mensagem(f"{nome}, você já está participando do sorteio!")
-            return
-        sorteio_participantes[channel_id] = nome
-        quantidade = len(sorteio_participantes)
-    registrar_evento_atividade(channel_id, nome, "entrou_sorteio")
 
-    enviar_mensagem(
-        f"🎟️ {nome} entrou no sorteio! Participantes: {quantidade}."
-    )
+def firebase_buscar_sorteio_global():
+    try:
+        resposta = sessao.get(
+            FIREBASE_URL + "sorteio_global.json",
+            timeout=TIMEOUT_FIREBASE
+        )
+        resposta.raise_for_status()
+        dados = resposta.json()
+        return dados if isinstance(dados, dict) else {}
+    except Exception as erro:
+        print("[SORTEIO] Erro ao consultar sorteio global:", erro)
+        return None
+
+
+def firebase_atualizar_sorteio_global(dados):
+    try:
+        resposta = sessao.patch(
+            FIREBASE_URL + "sorteio_global.json",
+            json=dados,
+            timeout=TIMEOUT_FIREBASE
+        )
+        resposta.raise_for_status()
+        return True
+    except Exception as erro:
+        print("[SORTEIO] Erro ao atualizar sorteio global:", erro)
+        return False
+
+
+def firebase_registrar_participante_sorteio(channel_id, participante):
+    url = FIREBASE_URL + f"sorteio_global/participantes/{channel_id}.json"
+    for _ in range(4):
+        try:
+            resposta = sessao.get(
+                url,
+                headers={"X-Firebase-ETag": "true"},
+                timeout=TIMEOUT_FIREBASE
+            )
+            resposta.raise_for_status()
+            atual = resposta.json()
+            if atual is not None:
+                return False, atual
+            etag = resposta.headers.get("ETag", "null_etag")
+            gravacao = sessao.put(
+                url,
+                json=participante,
+                headers={"If-Match": etag},
+                timeout=TIMEOUT_FIREBASE
+            )
+            if gravacao.status_code == 412:
+                continue
+            gravacao.raise_for_status()
+            return True, participante
+        except Exception as erro:
+            if getattr(erro, "response", None) is not None and erro.response.status_code == 412:
+                continue
+            print("[SORTEIO] Erro ao registrar participante:", erro)
+            return None, None
+    return False, None
+
+
+def monitorar_sorteio_global():
+    ultimo_evento = None
+    while rodando:
+        dados = firebase_buscar_sorteio_global()
+        if dados is not None:
+            evento = dados.get("evento") or {}
+            evento_id = evento.get("id")
+            if evento_id and evento_id != ultimo_evento:
+                ultimo_evento = evento_id
+                tipo = evento.get("tipo")
+                if tipo == "iniciado":
+                    enviar_mensagem(
+                        f"🎉 SORTEIO GLOBAL ABERTO! {evento.get('premio', 0)} moedas de prêmio. "
+                        "Digite .sorteio para participar! O sorteio acontece em todos os canais conectados."
+                    )
+                elif tipo == "encerrado":
+                    if evento.get("vencedor"):
+                        v = evento["vencedor"]
+                        canal = v.get("canal_participacao") or {}
+                        handle = canal.get("handle") or canal.get("nome") or "canal desconhecido"
+                        enviar_mensagem(
+                            f"🏆 Sorteio global encerrado! {v.get('nome', 'Participante')} ganhou "
+                            f"{evento.get('premio', 0)} moedas! Participou pelo canal {handle}."
+                        )
+                    else:
+                        enviar_mensagem("🎟️ Sorteio global encerrado sem participantes.")
+                elif tipo == "cancelado":
+                    enviar_mensagem("O sorteio global foi cancelado pelo organizador.")
+        time.sleep(3)
+
+
+def comando_sorteio(channel_id, nome):
+    dados = firebase_buscar_sorteio_global()
+    if dados is None:
+        enviar_mensagem(f"{nome}, não consegui consultar o sorteio global agora.")
+        return
+    if not dados.get("ativo"):
+        enviar_mensagem(f"{nome}, não há sorteio global ativo no momento.")
+        return
+    participante = {
+        "channelId": channel_id,
+        "nome": nome,
+        "canal_participacao": {
+            "live_id": LIVE_ID,
+            "handle": CANAL
+        },
+        "participou_em": int(time.time())
+    }
+    sucesso, existente = firebase_registrar_participante_sorteio(channel_id, participante)
+    if sucesso is None:
+        enviar_mensagem(f"{nome}, não consegui registrar sua participação. Tente novamente.")
+        return
+    if not sucesso:
+        enviar_mensagem(f"{nome}, você já está participando do sorteio global!")
+        return
+    atual = firebase_buscar_sorteio_global() or {}
+    quantidade = len(atual.get("participantes") or {})
+    registrar_evento_atividade(channel_id, nome, "entrou_sorteio")
+    enviar_mensagem(f"🎟️ {nome} entrou no sorteio global! Participantes: {quantidade}.")
 
 
 def resolver_usuario_chat(identificador):
@@ -2759,34 +2865,26 @@ def comando_admin_moedas(nome_admin, argumento, adicionar=True):
     )
 
 
-def comando_admin_sorteio(argumento, nome_admin):
-    global sorteio_ativo, sorteio_premio, sorteio_participantes
-    global sorteio_fim_timestamp, sorteio_mensagem_fixa_anterior, sorteio_mensagem_fixa_atual
+def comando_admin_sorteio(argumento, nome_admin, admin_channel_id):
+    global sorteio_ativo, sorteio_premio, sorteio_participantes, sorteio_fim_timestamp
+    if admin_channel_id != SORTEIO_ADMIN_CHANNEL_ID:
+        enviar_mensagem(f"{nome_admin}, somente o canal autorizado pode controlar o sorteio global.")
+        return
+
     partes = argumento.split()
     if not partes:
         enviar_mensagem(
-            "Uso: .sorteio iniciar MOEDAS | .sorteio tempo 5min | .sorteio encerrar | "
-            ".sorteio cancelar | .sorteio status"
+            "Uso: .sorteio iniciar MOEDAS | .sorteio tempo 5min | "
+            ".sorteio encerrar | .sorteio cancelar | .sorteio status | .sorteio participantes"
         )
         return
+
     acao = partes[0].casefold()
-    if acao == "tempo":
-        if len(partes) != 2:
-            enviar_mensagem("Uso: .sorteio tempo 30s | 5min | 1h")
-            return
-        duracao = analisar_duracao_sorteio(partes[1])
-        if duracao is None:
-            enviar_mensagem("Tempo inválido. Use segundos (s), minutos (min/m) ou horas (h), até 7 dias.")
-            return
-        with lock_sorteio:
-            if not sorteio_ativo:
-                enviar_mensagem("Inicie um sorteio antes de definir o tempo.")
-                return
-            sorteio_fim_timestamp = time.time() + duracao
-            fim = sorteio_fim_timestamp
-        threading.Thread(target=monitorar_tempo_sorteio, args=(fim,), daemon=True).start()
-        enviar_mensagem(f"Sorteio será encerrado automaticamente em {partes[1]}.")
+    dados = firebase_buscar_sorteio_global()
+    if dados is None:
+        enviar_mensagem("Não consegui consultar o sorteio global no Firebase.")
         return
+
     if acao == "iniciar":
         if len(partes) != 2:
             enviar_mensagem("Uso: .sorteio iniciar MOEDAS")
@@ -2798,149 +2896,175 @@ def comando_admin_sorteio(argumento, nome_admin):
         except ValueError:
             enviar_mensagem("O prêmio precisa ser um número inteiro entre 0 e 1000000000.")
             return
+        if dados.get("ativo"):
+            enviar_mensagem("Já existe um sorteio global ativo.")
+            return
+        evento_id = uuid.uuid4().hex
+        agora = int(time.time())
+        novo = {
+            "ativo": True,
+            "premio": premio,
+            "iniciado_por": SORTEIO_ADMIN_CHANNEL_ID,
+            "iniciado_por_nome": nome_admin,
+            "iniciado_em": agora,
+            "fim_timestamp": None,
+            "participantes": {},
+            "vencedor": None,
+            "evento": {"id": evento_id, "tipo": "iniciado", "premio": premio, "em": agora}
+        }
+        if not firebase_atualizar_sorteio_global(novo):
+            enviar_mensagem("Não consegui iniciar o sorteio global.")
+            return
         with lock_sorteio:
-            if sorteio_ativo:
-                enviar_mensagem("Já existe um sorteio ativo.")
-                return
             sorteio_ativo = True
             sorteio_premio = premio
             sorteio_participantes = {}
             sorteio_fim_timestamp = None
-            sorteio_mensagem_fixa_anterior = mensagem_pinned_atual()
-            sorteio_mensagem_fixa_atual = f"SORTEIO ABERTO! Digite .sorteio para participar. Prêmio: {premio} moedas!"
-        enviar_mensagem(sorteio_mensagem_fixa_atual)
-        if not fixar_mensagem_chat(sorteio_mensagem_fixa_atual):
-            print("[SORTEIO] Não foi possível fixar automaticamente a mensagem.")
+        enviar_mensagem("O sorteio global foi iniciado. O anúncio será enviado aos canais conectados.")
+        return
+
+    if acao == "tempo":
+        if len(partes) != 2:
+            enviar_mensagem("Uso: .sorteio tempo 30s | 5min | 1h")
+            return
+        duracao = analisar_duracao_sorteio(partes[1])
+        if duracao is None:
+            enviar_mensagem("Tempo inválido. Use segundos, minutos ou horas, até 7 dias.")
+            return
+        if not dados.get("ativo"):
+            enviar_mensagem("Inicie um sorteio antes de definir o tempo.")
+            return
+        fim = int(time.time()) + duracao
+        if not firebase_atualizar_sorteio_global({"fim_timestamp": fim}):
+            enviar_mensagem("Não consegui configurar o encerramento automático.")
+            return
+        with lock_sorteio:
+            sorteio_ativo = True
+            sorteio_fim_timestamp = fim
+        threading.Thread(target=monitorar_tempo_sorteio, args=(fim,), daemon=True).start()
+        enviar_mensagem(f"Sorteio global será encerrado automaticamente em {partes[1]}.")
+        return
+
+    if acao == "status":
+        participantes = dados.get("participantes") or {}
+        fim = dados.get("fim_timestamp")
+        texto_fim = f" Prazo: {max(0, int(fim) - int(time.time()))}s restantes." if fim else ""
+        enviar_mensagem(
+            f"Sorteio global: {'aberto' if dados.get('ativo') else 'fechado'}. "
+            f"Participantes: {len(participantes)}. Prêmio: {dados.get('premio', 0)} moedas.{texto_fim}"
+        )
         return
 
     if acao == "participantes":
-        with lock_sorteio:
-            lista = list(sorteio_participantes.values())
-            ativo = sorteio_ativo
-        if not ativo:
-            enviar_mensagem("Não há sorteio ativo no momento.")
-        elif not lista:
-            enviar_mensagem("O sorteio ainda não tem participantes.")
+        participantes = dados.get("participantes") or {}
+        if not participantes:
+            enviar_mensagem("O sorteio global ainda não tem participantes.")
         else:
-            enviar_mensagem_dividida("Participantes: " + ", ".join(lista))
+            nomes = [str(p.get("nome") or cid) for cid, p in participantes.items() if isinstance(p, dict)]
+            enviar_mensagem_dividida("Participantes globais: " + ", ".join(nomes))
         return
 
     if acao in {"adicionar", "remover"}:
-        if len(partes) < 2:
-            enviar_mensagem(f"Uso: .sorteio {acao} usuario")
+        if len(partes) < 2 or not dados.get("ativo"):
+            enviar_mensagem(f"Uso: .sorteio {acao} usuario (é necessário haver um sorteio ativo).")
             return
         usuario = resolver_usuario_chat(" ".join(partes[1:]))
         if usuario is None:
             enviar_mensagem("Não encontrei esse usuário de forma única no chat.")
             return
-        channel_id, nome_usuario = usuario
-        with lock_sorteio:
-            if not sorteio_ativo:
-                enviar_mensagem("Não há sorteio ativo no momento.")
-                return
+        cid, nome_usuario = usuario
+        url = FIREBASE_URL + f"sorteio_global/participantes/{cid}.json"
+        try:
             if acao == "adicionar":
-                if channel_id in sorteio_participantes:
-                    enviar_mensagem(f"{nome_usuario} já está participando.")
-                    return
-                sorteio_participantes[channel_id] = nome_usuario
+                participante = {
+                    "channelId": cid, "nome": nome_usuario,
+                    "canal_participacao": {"live_id": LIVE_ID, "handle": CANAL},
+                    "participou_em": int(time.time())
+                }
+                resp = sessao.put(url, json=participante, timeout=TIMEOUT_FIREBASE)
             else:
-                if channel_id not in sorteio_participantes:
-                    enviar_mensagem(f"{nome_usuario} não está participando.")
-                    return
-                sorteio_participantes.pop(channel_id, None)
-            total = len(sorteio_participantes)
-        enviar_mensagem(f"{nome_usuario} {'adicionado ao' if acao == 'adicionar' else 'removido do'} sorteio. Participantes: {total}.")
+                resp = sessao.delete(url, timeout=TIMEOUT_FIREBASE)
+            resp.raise_for_status()
+            enviar_mensagem(f"{nome_usuario} foi {'adicionado ao' if acao == 'adicionar' else 'removido do'} sorteio global.")
+        except Exception as erro:
+            print("[SORTEIO] Falha ao alterar participante:", erro)
+            enviar_mensagem("Não consegui alterar a participação no sorteio.")
         return
 
-    if acao == "status":
-        with lock_sorteio:
-            ativo = sorteio_ativo
-            premio = sorteio_premio
-            quantidade = len(sorteio_participantes)
-        enviar_mensagem(
-            f"Status do sorteio: {'aberto' if ativo else 'fechado'}. "
-            f"Participantes: {quantidade}. Prêmio: {premio} moedas."
-        )
-        return
-
-    if acao == "cancelar":
-        with lock_sorteio:
-            if not sorteio_ativo:
-                enviar_mensagem("Não há sorteio ativo para cancelar.")
-                return
-            quantidade = len(sorteio_participantes)
-            sorteio_ativo = False
-            sorteio_premio = 0
-            sorteio_participantes = {}
-            sorteio_fim_timestamp = None
-            anterior = sorteio_mensagem_fixa_anterior
-            sorteio_mensagem_fixa_anterior = None
-            sorteio_mensagem_fixa_atual = None
-        enviar_mensagem(f"Sorteio cancelado pelo dono da live. {quantidade} inscrição(ões) removida(s).")
-        if anterior:
-            if not fixar_mensagem_chat(anterior):
-                print("[SORTEIO] Não foi possível restaurar a mensagem fixada anterior.")
-        else:
-            desafixar_mensagem_chat()
-        return
-
-    if acao in {"encerrar", "sortear"}:
-        with lock_sorteio:
-            if not sorteio_ativo:
-                enviar_mensagem("Não há sorteio ativo.")
-                return
-            participantes = list(sorteio_participantes.items())
-            premio = sorteio_premio
-            sorteio_ativo = False
-            sorteio_premio = 0
-            sorteio_participantes = {}
-            sorteio_fim_timestamp = None
-            anterior = sorteio_mensagem_fixa_anterior
-            sorteio_mensagem_fixa_anterior = None
-            sorteio_mensagem_fixa_atual = None
-        if not participantes:
-            enviar_mensagem("Sorteio encerrado sem participantes.")
-            if anterior:
-                if not fixar_mensagem_chat(anterior):
-                    print("[SORTEIO] Não foi possível restaurar a mensagem fixada anterior.")
-            else:
-                desafixar_mensagem_chat()
+    if acao in {"cancelar", "encerrar", "sortear"}:
+        if not dados.get("ativo"):
+            enviar_mensagem("Não há sorteio global ativo.")
             return
-        vencedor_id, vencedor_nome = random.choice(participantes)
-        entregue = premio == 0
-        if premio > 0:
-            with lock_transacoes:
-                dados = firebase_buscar_jogador(vencedor_id)
-                if dados is not None:
-                    saldo = ler_int(dados, "moedas") + premio
-                    entregue = firebase_atualizar_jogador(vencedor_id, {
-                        "nome": vencedor_nome,
-                        "channelId": vencedor_id,
-                        "moedas": saldo
-                    })
-                    if entregue:
-                        with lock_jogadores:
-                            if vencedor_id in jogadores:
-                                jogadores[vencedor_id]["moedas"] = saldo
-        if premio > 0 and not entregue:
-            enviar_mensagem(
-                f"🏆 {vencedor_nome} venceu, mas houve um erro ao entregar "
-                f"o prêmio de {premio} moedas. Avise o dono da live."
-            )
+        participantes = dados.get("participantes") or {}
+        premio = int(dados.get("premio") or 0)
+        vencedor_id = None
+        vencedor = None
+        if acao != "cancelar" and participantes:
+            vencedor_id, vencedor = random.choice(list(participantes.items()))
+            vencedor = vencedor if isinstance(vencedor, dict) else {}
+        if acao == "cancelar":
+            evento = {"id": uuid.uuid4().hex, "tipo": "cancelado", "em": int(time.time())}
+            atualizacao = {
+                "ativo": False, "premio": 0, "fim_timestamp": None,
+                "participantes": {}, "evento": evento
+            }
         else:
-            enviar_mensagem(
-                f"O vencedor do sorteio é {vencedor_nome}! "
-                f"Prêmio: {premio} moedas!"
-            )
-        if anterior:
-            if not fixar_mensagem_chat(anterior):
-                print("[SORTEIO] Não foi possível restaurar a mensagem fixada anterior.")
-        else:
-            desafixar_mensagem_chat()
+            if vencedor:
+                canal = vencedor.get("canal_participacao") or {}
+                evento_vencedor = {
+                    "channelId": vencedor_id,
+                    "nome": vencedor.get("nome") or vencedor_id,
+                    "canal_participacao": canal
+                }
+                entregue = premio == 0
+                if premio > 0:
+                    with lock_transacoes:
+                        jogador = firebase_buscar_jogador(vencedor_id)
+                        if jogador is not None:
+                            saldo = ler_int(jogador, "moedas") + premio
+                            entregue = firebase_atualizar_jogador(vencedor_id, {
+                                "nome": evento_vencedor["nome"],
+                                "channelId": vencedor_id,
+                                "moedas": saldo
+                            })
+                            if entregue:
+                                with lock_jogadores:
+                                    if vencedor_id in jogadores:
+                                        jogadores[vencedor_id]["moedas"] = saldo
+                if not entregue:
+                    enviar_mensagem("O sorteio foi encerrado, mas houve um erro ao entregar o prêmio. Verifique o Firebase.")
+                    return
+            else:
+                evento_vencedor = None
+            evento = {
+                "id": uuid.uuid4().hex, "tipo": "encerrado",
+                "premio": premio, "vencedor": evento_vencedor, "em": int(time.time())
+            }
+            atualizacao = {
+                "ativo": False, "premio": 0, "fim_timestamp": None,
+                "vencedor": evento_vencedor, "participantes": {},
+                "evento": evento,
+                "historico": {
+                    str(int(time.time())): {
+                        "premio": premio, "vencedor": evento_vencedor,
+                        "quantidade_participantes": len(participantes),
+                        "encerrado_em": int(time.time())
+                    }
+                }
+            }
+        if not firebase_atualizar_sorteio_global(atualizacao):
+            enviar_mensagem("Não consegui finalizar o sorteio global no Firebase.")
+            return
+        with lock_sorteio:
+            sorteio_ativo = False
+            sorteio_premio = 0
+            sorteio_participantes = {}
+            sorteio_fim_timestamp = None
+        enviar_mensagem("Comando de encerramento do sorteio global processado; o resultado será anunciado nos canais conectados.")
         return
 
     enviar_mensagem(
-        "Ação inválida. Use iniciar MOEDAS, encerrar/sortear, cancelar, status, participantes, adicionar usuario ou remover usuario."
+        "Ação inválida. Use iniciar MOEDAS, tempo 5min, encerrar, cancelar, status ou participantes."
     )
 
 
@@ -4058,10 +4182,10 @@ def processar_eventos_chat():
 
             elif comando == ".sorteio" or comando.startswith(".sorteio "):
                 argumento = texto.split(maxsplit=1)[1] if " " in texto else ""
-                if argumento and is_owner:
-                    comando_admin_sorteio(argumento, nome)
+                if argumento and channel_id == SORTEIO_ADMIN_CHANNEL_ID:
+                    comando_admin_sorteio(argumento, nome, channel_id)
                 elif argumento:
-                    enviar_mensagem(f"{nome}, somente o dono da live pode controlar o sorteio.")
+                    enviar_mensagem(f"{nome}, somente o canal autorizado pode controlar o sorteio global.")
                 else:
                     comando_sorteio(channel_id, nome)
 
@@ -4860,6 +4984,12 @@ def main():
         )
 
         thread_processador.start()
+
+        thread_sorteio_global = threading.Thread(
+            target=monitorar_sorteio_global,
+            daemon=True
+        )
+        thread_sorteio_global.start()
 
         thread_recompensas = threading.Thread(
             target=processar_recompensas,
