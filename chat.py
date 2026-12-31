@@ -1182,6 +1182,17 @@ def configurar_user_agent():
 # CHROMIUM
 # ============================================================
 
+def corrigir_permissoes_chrome(chrome_bin):
+    """Garante permissão de execução do Crashpad distribuído com o Chrome."""
+    pasta_chrome = os.path.dirname(os.path.abspath(chrome_bin))
+    crashpad = os.path.join(pasta_chrome, "chrome_crashpad_handler")
+    if os.path.isfile(crashpad):
+        modo_atual = os.stat(crashpad).st_mode
+        os.chmod(crashpad, modo_atual | 0o111)
+        print("[NAVEGADOR] Permissão de execução corrigida: " + crashpad)
+    else:
+        print("[NAVEGADOR] chrome_crashpad_handler não encontrado; seguindo inicialização.")
+
 def preparar_chrome_enviado():
     """
     Localiza Chrome for Testing já extraído na raiz ou em uma subpasta.
@@ -1209,6 +1220,7 @@ def preparar_chrome_enviado():
         if os.path.isfile(chrome_bin) and os.path.isfile(driver_bin):
             for executavel in (chrome_bin, driver_bin):
                 os.chmod(executavel, os.stat(executavel).st_mode | 0o111)
+            corrigir_permissoes_chrome(chrome_bin)
             print(f"[NAVEGADOR] Chrome já extraído encontrado: {chrome_bin}")
             print(f"[NAVEGADOR] ChromeDriver já extraído encontrado: {driver_bin}")
             return chrome_bin, driver_bin
@@ -1250,6 +1262,7 @@ def preparar_chrome_enviado():
             )
         os.chmod(executavel, os.stat(executavel).st_mode | 0o111)
 
+    corrigir_permissoes_chrome(chrome_bin)
     print(f"[NAVEGADOR] Chrome enviado encontrado: {chrome_bin}")
     print(f"[NAVEGADOR] ChromeDriver enviado encontrado: {driver_bin}")
     return chrome_bin, driver_bin
@@ -1350,6 +1363,7 @@ def testar_chrome_independente(chrome_bin):
         "--disable-dev-shm-usage", "--disable-gpu",
         "--disable-notifications", "--disable-features=UseDBus",
         "--window-size=1280,900", "--lang=pt-BR",
+        "--disable-crash-reporter", "--disable-breakpad",
         "--enable-logging=stderr", "--v=1",
         "--user-data-dir=" + perfil_temporario, "--dump-dom", "about:blank",
     ]
@@ -1445,6 +1459,8 @@ def abrir_navegador():
     opcoes.add_argument("--disable-gpu")
     opcoes.add_argument("--disable-notifications")
     opcoes.add_argument("--disable-features=UseDBus")
+    opcoes.add_argument("--disable-crash-reporter")
+    opcoes.add_argument("--disable-breakpad")
     opcoes.add_argument("--window-size=1280,900")
     opcoes.add_argument("--lang=pt-BR")
 
@@ -1453,6 +1469,7 @@ def abrir_navegador():
     )
 
     if opcoes.binary_location:
+        corrigir_permissoes_chrome(opcoes.binary_location)
         print("[NAVEGADOR] Testando inicialização direta: " + opcoes.binary_location)
         testar_chrome_independente(opcoes.binary_location)
 
