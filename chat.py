@@ -1,5 +1,11 @@
 
 import os
+from dotenv import load_dotenv
+
+# Carrega o .env localizado ao lado deste arquivo, sem sobrescrever
+# variáveis já definidas no ambiente (ex.: variáveis da Altare).
+load_dotenv(dotenv_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), override=False)
+
 import time
 import base64
 import queue
@@ -108,7 +114,7 @@ LIMITE_CARACTERES_TTS = 180
 FISH_AUDIO_API_URL = "https://api.fish.audio/v1/tts"
 FISH_AUDIO_MODEL = "s3-pro-free"
 FISH_AUDIO_TIMEOUT = 60
-FISH_API_KEY = os.environ.get("FISH_API_KEY", "").strip()
+FISH_API_KEY = os.getenv("FISH_API_KEY", "").strip()
 
 # Catálogo de vozes escolhido pelo usuário.
 VOZES_TTS = {
