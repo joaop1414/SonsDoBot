@@ -4123,8 +4123,8 @@ def selenium_controle_acao():
                     "return {left:r.left,top:r.top,width:r.width,height:r.height};",
                     elemento
                 )
-                desloc_x = x - ret["left"] - (ret["width"] / 2)
-                desloc_y = y - ret["top"] - (ret["height"] / 2)
+                desloc_x = int(round(x - ret["left"] - (ret["width"] / 2)))
+                desloc_y = int(round(y - ret["top"] - (ret["height"] / 2)))
                 ActionChains(driver).move_to_element_with_offset(
                     elemento, desloc_x, desloc_y
                 ).click().perform()
