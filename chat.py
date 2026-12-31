@@ -4068,6 +4068,10 @@ document.addEventListener("keydown",async e=>{if(e.target.tagName==="INPUT")retu
 def selenium_controle_sair():
     if not _controle_autenticado():
         return redirect("/controle")
+    token = request.form.get("_csrf", "")
+    esperado = session.get("_controle_csrf", "")
+    if not token or not esperado or not hmac.compare_digest(token, esperado):
+        abort(403)
     session.clear()
     return redirect("/controle")
 
