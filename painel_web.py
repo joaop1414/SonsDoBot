@@ -90,6 +90,7 @@ def _autenticado(fn):
     return wrapper
 
 def _pagina(conteudo):
+    conteudo = conteudo.replace("{{csrf}}", session.get("_csrf", ""))
     return render_template_string(BASE, conteudo=conteudo)
 
 @painel.before_request
