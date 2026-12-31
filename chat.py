@@ -2,6 +2,8 @@
 import os
 import platform
 import sys
+import subprocess
+import tempfile
 
 from dotenv import load_dotenv
 
@@ -1340,6 +1342,54 @@ def baixar_chrome_for_testing():
     return chrome_bin, driver_bin
 
 
+def testar_chrome_independente(chrome_bin):
+    """Executa o Chrome diretamente e captura a causa de uma falha de inicialização."""
+    perfil_temporario = tempfile.mkdtemp(prefix="chrome-preflight-")
+    comando = [
+        chrome_bin, "--headless=new", "--no-sandbox",
+        "--disable-dev-shm-usage", "--disable-gpu",
+        "--disable-notifications", "--disable-features=UseDBus",
+        "--window-size=1280,900", "--lang=pt-BR",
+        "--enable-logging=stderr", "--v=1",
+        "--user-data-dir=" + perfil_temporario, "--dump-dom", "about:blank",
+    ]
+    try:
+        resultado = subprocess.run(comando, capture_output=True, text=True, timeout=40, env=os.environ.copy())
+        if resultado.returncode != 0:
+            raise RuntimeError(
+                "Chrome encerrou no teste direto. Código de saída: "
+                + str(resultado.returncode)
+                + " | STDOUT: " + (resultado.stdout or "")[-3000:]
+                + " | STDERR: " + (resultado.stderr or "")[-10000:]
+            )
+        print("[NAVEGADOR] Teste direto do Chrome concluído com sucesso.")
+        if resultado.stderr:
+            print("[NAVEGADOR] Saída do Chrome (diagnóstico):")
+            print(resultado.stderr[-2500:])
+    except subprocess.TimeoutExpired as erro:
+        raise RuntimeError("Chrome não concluiu o teste direto em 40 segundos: " + str(erro)[:5000]) from erro
+    finally:
+        shutil.rmtree(perfil_temporario, ignore_errors=True)
+
+
+def iniciar_webdriver_com_log(opcoes, driver_bin):
+    """Inicia o Selenium com log verbose persistente do ChromeDriver."""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    log_path = os.path.join(base_dir, "chromedriver-verbose.log")
+    servico = Service(executable_path=driver_bin, service_args=["--verbose"], log_output=log_path)
+    try:
+        return webdriver.Chrome(service=servico, options=opcoes)
+    except Exception as erro:
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as arquivo:
+                detalhe = arquivo.read()[-12000:]
+        except Exception:
+            detalhe = "(não foi possível ler o log verbose)"
+        raise RuntimeError(
+            str(erro) + "\n[CHROMEDRIVER] Log salvo em: " + log_path
+            + "\n[CHROMEDRIVER] Final do log:\n" + detalhe
+        ) from erro
+
 def abrir_navegador():
 
     global driver, CHROMIUM, CHROMEDRIVER
@@ -1402,16 +1452,17 @@ def abrir_navegador():
         "--user-data-dir=" + PERFIL
     )
 
+    if opcoes.binary_location:
+        print("[NAVEGADOR] Testando inicialização direta: " + opcoes.binary_location)
+        testar_chrome_independente(opcoes.binary_location)
+
     if CHROMEDRIVER:
         if not os.path.isfile(CHROMEDRIVER):
             raise FileNotFoundError(
                 f"CHROMEDRIVER_PATH aponta para um arquivo inexistente: {CHROMEDRIVER}"
             )
         print(f"[NAVEGADOR] Usando ChromeDriver manual: {CHROMEDRIVER}")
-        driver = webdriver.Chrome(
-            service=Service(CHROMEDRIVER),
-            options=opcoes
-        )
+        driver = iniciar_webdriver_com_log(opcoes, CHROMEDRIVER)
     else:
         # Primeiro tenta o Selenium Manager. Se o ambiente da hospedagem
         # bloquear ou não conseguir obter o driver, baixa os dois binários
@@ -1424,10 +1475,8 @@ def abrir_navegador():
                 chrome_bin, driver_bin = baixar_chrome_for_testing()
                 opcoes.binary_location = chrome_bin
                 print("[NAVEGADOR] Tentando iniciar com os binários oficiais baixados...")
-                driver = webdriver.Chrome(
-                    service=Service(driver_bin),
-                    options=opcoes
-                )
+                testar_chrome_independente(chrome_bin)
+                driver = iniciar_webdriver_com_log(opcoes, driver_bin)
             except Exception as erro_fallback:
                 raise RuntimeError(
                     "Não foi possível iniciar o Chrome. "
