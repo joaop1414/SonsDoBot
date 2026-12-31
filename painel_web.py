@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import base64
 from functools import wraps
+from contextlib import contextmanager
 from pathlib import Path
 
 from flask import Blueprint, abort, request, session, redirect, url_for, render_template_string, flash
@@ -64,6 +65,13 @@ def _db():
     con.commit()
     return con
 
+@contextmanager
+def _conexao():
+    con = _db()
+    try:
+        yield con
+    finally:
+        con.close()
 def _segredo():
     return os.environ.get("SONS_SECRET_KEY", "").encode()
 
@@ -121,7 +129,7 @@ def cadastro():
             senha_hash, salt = _hash_senha(senha)
             uid = secrets.token_urlsafe(18)
             try:
-                with _db() as con:
+                with _conexao() as con:
                     con.execute("INSERT INTO usuarios(id,email,nome,senha_hash,senha_salt) VALUES(?,?,?,?,?)",
                                 (uid,email,nome,senha_hash,salt))
                     con.execute("INSERT INTO configuracoes(usuario_id,vozes_pt,vozes_en) VALUES(?,?,?)",
@@ -143,7 +151,7 @@ def login():
     if request.method == "POST":
         email = request.form.get("email", "").strip().lower()
         senha = request.form.get("senha", "")
-        with _db() as con:
+        with _conexao() as con:
             u = con.execute("SELECT * FROM usuarios WHERE email=?", (email,)).fetchone()
         if u:
             calc, _ = _hash_senha(senha, base64.b64decode(u["senha_salt"]))
@@ -171,7 +179,7 @@ def sair():
 @_autenticado
 def painel_usuario():
     uid = session["usuario_id"]
-    with _db() as con:
+    with _conexao() as con:
         usuario = con.execute("SELECT nome,email FROM usuarios WHERE id=?", (uid,)).fetchone()
         cfg = con.execute("SELECT * FROM configuracoes WHERE usuario_id=?", (uid,)).fetchone()
     if not usuario or not cfg:
@@ -195,11 +203,11 @@ def painel_usuario():
         if not pt or not en:
             flash("Selecione pelo menos uma voz para cada idioma.")
         else:
-            with _db() as con:
+            with _conexao() as con:
                 con.execute("UPDATE configuracoes SET fish_key=?,vozes_pt=?,vozes_en=? WHERE usuario_id=?",
                             (chave_cifrada, ",".join(pt), ",".join(en), uid))
             flash("Configurações salvas.")
-        with _db() as con:
+        with _conexao() as con:
             cfg = con.execute("SELECT * FROM configuracoes WHERE usuario_id=?", (uid,)).fetchone()
     try:
         tem_chave = bool(cfg["fish_key"] and _cifra().decrypt(cfg["fish_key"].encode()))
@@ -224,7 +232,7 @@ def carregar_configuracao_tts(usuario_id):
     """Retorna a chave e as vozes do perfil; a chave só existe no backend."""
     if not usuario_id:
         return None
-    with _db() as con:
+    with _conexao() as con:
         cfg = con.execute("SELECT * FROM configuracoes WHERE usuario_id=?", (usuario_id,)).fetchone()
     if not cfg:
         return None
