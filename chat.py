@@ -2738,11 +2738,16 @@ def firebase_registrar_participante_sorteio(channel_id, participante):
 
 def monitorar_sorteio_global():
     ultimo_evento = None
+    primeira_consulta = True
     while rodando:
         dados = firebase_buscar_sorteio_global()
         if dados is not None:
             evento = dados.get("evento") or {}
             evento_id = evento.get("id")
+            if primeira_consulta:
+                primeira_consulta = False
+                if evento_id and not (dados.get("ativo") and evento.get("tipo") == "iniciado"):
+                    ultimo_evento = evento_id
             if evento_id and evento_id != ultimo_evento:
                 ultimo_evento = evento_id
                 tipo = evento.get("tipo")
@@ -2792,6 +2797,16 @@ def comando_sorteio(channel_id, nome):
         enviar_mensagem(f"{nome}, você já está participando do sorteio global!")
         return
     atual = firebase_buscar_sorteio_global() or {}
+    if not atual.get("ativo"):
+        try:
+            sessao.delete(
+                FIREBASE_URL + f"sorteio_global/participantes/{channel_id}.json",
+                timeout=TIMEOUT_FIREBASE
+            )
+        except Exception:
+            pass
+        enviar_mensagem(f"{nome}, o sorteio foi encerrado antes de confirmar sua participação.")
+        return
     quantidade = len(atual.get("participantes") or {})
     registrar_evento_atividade(channel_id, nome, "entrou_sorteio")
     enviar_mensagem(f"🎟️ {nome} entrou no sorteio global! Participantes: {quantidade}.")
