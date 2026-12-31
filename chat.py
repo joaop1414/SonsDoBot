@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 
 from flask import Flask, jsonify, Response
 from flask_sock import Sock
+from painel_web import painel, carregar_configuracao_tts
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
@@ -3291,11 +3292,11 @@ def detectar_idioma_tts(texto):
     return "en" if pontuacao_en > pontuacao_pt else "pt"
 
 
-def selecionar_voz_tts(texto):
+def selecionar_voz_tts(texto, vozes_config=None):
     global ultimo_reference_id
 
     idioma = detectar_idioma_tts(texto)
-    catalogo = VOZES_TTS[idioma]
+    catalogo = (vozes_config or {}).get("vozes_" + idioma) or VOZES_TTS[idioma]
 
     with lock_vozes_tts:
         opcoes = [
@@ -3329,7 +3330,11 @@ def processar_fila_tts():
             break
 
         try:
-            idioma_tts, voz_id = selecionar_voz_tts(pedido["texto"])
+            perfil_tts = carregar_configuracao_tts(os.environ.get("SONS_TTS_USER_ID", "").strip())
+            chave_tts = (perfil_tts or {}).get("api_key") or FISH_API_KEY
+            if not chave_tts:
+                raise RuntimeError("Nenhuma API key Fish Audio foi configurada para esta instância.")
+            idioma_tts, voz_id = selecionar_voz_tts(pedido["texto"], perfil_tts)
             print(
                 f"[TTS] Voz selecionada: idioma={idioma_tts}, "
                 f"reference_id={voz_id}"
@@ -3343,7 +3348,7 @@ def processar_fila_tts():
                     resposta = requests.post(
                         FISH_AUDIO_API_URL,
                         headers={
-                            "Authorization": f"Bearer {FISH_API_KEY}",
+                            "Authorization": f"Bearer {chave_tts}",
                             "Content-Type": "application/json",
                             "model": FISH_AUDIO_MODEL
                         },
@@ -3448,6 +3453,9 @@ def processar_fila_tts():
 # ============================================================
 
 app = Flask(__name__)
+app.secret_key = os.environ.get("SONS_SECRET_KEY") or os.urandom(32)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=os.environ.get("SONS_COOKIE_SECURE", "1") == "1")
+app.register_blueprint(painel)
 sock = Sock(app)
 
 
