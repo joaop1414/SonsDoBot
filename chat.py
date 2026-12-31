@@ -180,6 +180,17 @@ fila_tts = queue.Queue()
 fila_geracao_tts = queue.Queue()
 clientes_websocket = []
 lock_websocket = threading.Lock()
+
+# Filas de saída separadas por ID de transmissão para não misturar overlays.
+filas_obs_sons = {}
+filas_obs_tts = {}
+
+def obter_fila_obs(mapa, live_id):
+    with lock_websocket:
+        return mapa.setdefault(live_id, queue.Queue())
+
+def validar_live_id_obs(live_id):
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{11}", str(live_id or "").strip()))
 fila_eventos_chat = queue.Queue()
 fila_recompensas = queue.Queue()
 
@@ -697,7 +708,6 @@ def obter_jogador(channel_id, nome):
     # Consulta o Firebase quando o jogador ainda não está
     # carregado na memória.
     dados = firebase_buscar_jogador(channel_id)
-
     if dados is None:
         return None
 
@@ -1397,8 +1407,7 @@ def aguardar_diretrizes_fecharem(timeout=60):
                     # O YouTube pode repetir o mesmo rótulo no texto interno
                     # e no aria-label. Verificamos cada origem separadamente.
                     rotulos = {
-                        normalizar_texto(botao.text or ""),
-                        normalizar_texto(botao.get_attribute("aria-label") or ""),
+                        normalizar_texto(botao.text or ""),                        normalizar_texto(botao.get_attribute("aria-label") or ""),
                         normalizar_texto(botao.get_attribute("title") or "")
                     }
                     if rotulos.intersection({"got it", "entendi"}):
@@ -1833,6 +1842,7 @@ def comando_ttsconfirmar(channel_id, nome):
     registrar_evento_atividade(channel_id, nome, "tts")
     registrar_evento_atividade(channel_id, nome, "palavras_tts", pedido["palavras"])
     pedido_geracao = {
+        "live_id": LIVE_ID,
         "channel_id": channel_id,
         "jogador": nome,
         "texto": pedido["texto"],
@@ -2098,7 +2108,6 @@ def comando_loja(channel_id, nome, argumento=""):
 
         saldo = ler_int(dados, "moedas")
         agora = int(time.time())
-
         if item in ("boost2x", "dobro"):
             preco = PRECO_BOOST_2X
             campo_tempo = "boost_ate"
@@ -2797,8 +2806,7 @@ def comando_sorteio(channel_id, nome):
     if not sucesso:
         enviar_mensagem(f"{nome}, você já está participando do sorteio global!")
         return
-    atual = firebase_buscar_sorteio_global() or {}
-    if not atual.get("ativo"):
+    atual = firebase_buscar_sorteio_global() or {}    if not atual.get("ativo"):
         try:
             sessao.delete(
                 FIREBASE_URL + f"sorteio_global/participantes/{channel_id}.json",
@@ -3385,11 +3393,13 @@ def processar_fila_tts():
                 raise RuntimeError("Fish Audio não gerou áudio válido: " + str(ultimo_erro_api or "resposta vazia"))
 
             audio_id = uuid.uuid4().hex
-            armazenar_audio_tts(audio_id, resposta.content)
+            live_id_tts = str(pedido.get("live_id") or LIVE_ID or "").strip()
+            armazenar_audio_tts(audio_id, resposta.content, live_id_tts)
             enviar_tts_overlay({
+                "live_id": live_id_tts,
                 "jogador": pedido["jogador"],
                 "texto": pedido["texto"],
-                "audio_url": "/tts-audio/" + audio_id,
+                "audio_url": "/tts-audio/" + audio_id + "?v=" + live_id_tts,
                 "formato": "audio/mpeg"
             })
 
@@ -3497,8 +3507,7 @@ html, body {
     white-space: pre-wrap;
     max-width: 80%;
     text-align: center;
-    overflow-wrap: anywhere;
-    line-height: 1.25;
+    overflow-wrap: anywhere;    line-height: 1.25;
     -webkit-text-stroke: 1.5px #000;
     paint-order: stroke fill;
     text-shadow:
@@ -3542,7 +3551,7 @@ function conectarWebSocket() {
     )) return;
 
     const protocolo = location.protocol === "https:" ? "wss://" : "ws://";
-    const conexao = new WebSocket(protocolo + location.host + "/ws");
+    const conexao = new WebSocket(protocolo + location.host + "/ws" + location.search);
     socket = conexao;
 
     conexao.addEventListener("open", () => {
@@ -3797,48 +3806,54 @@ def pagina_inicial():
 
 @app.route("/obs")
 def pagina_obs():
-
-    return Response(
-        PAGINA_OBS,
-        mimetype="text/html"
-    )
+    live_id = request.args.get("v", "").strip()
+    if not validar_live_id_obs(live_id):
+        return Response(
+            "ID da live inválido. Use /obs?v=ID_DA_LIVE (ID do YouTube com 11 caracteres).",
+            status=400,
+            mimetype="text/plain"
+        )
+    return Response(PAGINA_OBS, mimetype="text/html")
 
 
 @sock.route("/ws")
 def websocket_obs(ws):
+    live_id = request.args.get("v", "").strip()
     cliente_id = str(uuid.uuid4())[:8]
-    print(f"[WS] Cliente {cliente_id} conectando.")
+    if not validar_live_id_obs(live_id):
+        print(f"[WS] Cliente {cliente_id} recusado: parâmetro v ausente/inválido.")
+        try:
+            ws.close()
+        except Exception:
+            pass
+        return
+
+    cliente = {"ws": ws, "live_id": live_id}
+    print(f"[WS] Cliente {cliente_id} conectando à live {live_id}.")
 
     with lock_websocket:
-        clientes_websocket.append(ws)
+        clientes_websocket.append(cliente)
         total = len(clientes_websocket)
-    print(f"[WS] Cliente {cliente_id} conectado. Clientes ativos: {total}.")
+    print(f"[WS] Cliente {cliente_id} conectado à live {live_id}. Clientes ativos: {total}.")
 
     try:
-        # Esvazia as filas com get_nowait(), que é a operação atômica.
-        while True:
-            try:
-                pedido = fila_sons.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                ws.send(json.dumps({"tipo": "som", "som": pedido}, ensure_ascii=False))
-                print(f"[WS] Som pendente enviado ao cliente {cliente_id}: {pedido.get('nome', 'sem nome')}.")
-            except Exception:
-                fila_sons.put(pedido)
-                raise
-
-        while True:
-            try:
-                pedido_tts = fila_tts.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                ws.send(json.dumps({"tipo": "tts", "tts": pedido_tts}, ensure_ascii=False))
-                print(f"[WS] TTS pendente enviado ao cliente {cliente_id}: {pedido_tts.get('jogador', 'usuário')}.")
-            except Exception:
-                fila_tts.put(pedido_tts)
-                raise
+        for mapa, tipo, campo in (
+            (filas_obs_sons, "som", "som"),
+            (filas_obs_tts, "tts", "tts")
+        ):
+            fila_live = obter_fila_obs(mapa, live_id)
+            while True:
+                try:
+                    pedido = fila_live.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    ws.send(json.dumps({"tipo": tipo, campo: pedido}, ensure_ascii=False))
+                    rotulo = pedido.get("nome") or pedido.get("jogador") or "item"
+                    print(f"[WS] {tipo.upper()} pendente enviado ao cliente {cliente_id} ({live_id}): {rotulo}.")
+                except Exception:
+                    fila_live.put(pedido)
+                    raise
 
         while True:
             mensagem = ws.receive()
@@ -3850,45 +3865,65 @@ def websocket_obs(ws):
     finally:
         with lock_websocket:
             try:
-                clientes_websocket.remove(ws)
+                clientes_websocket.remove(cliente)
             except ValueError:
                 pass
             total = len(clientes_websocket)
-        print(f"[WS] Cliente {cliente_id} desconectado. Clientes ativos: {total}.")
+        print(f"[WS] Cliente {cliente_id} desconectado da live {live_id}. Clientes ativos: {total}.")
 
 
 audios_tts = {}
 lock_audios_tts = threading.Lock()
 
-def armazenar_audio_tts(audio_id, conteudo):
+def armazenar_audio_tts(audio_id, conteudo, live_id):
     agora = time.time()
     with lock_audios_tts:
         expirados = [k for k, v in audios_tts.items() if agora - v['criado'] > 300]
         for k in expirados:
             audios_tts.pop(k, None)
-        audios_tts[audio_id] = {'conteudo': bytes(conteudo), 'criado': agora}
+        audios_tts[audio_id] = {
+            'conteudo': bytes(conteudo),
+            'criado': agora,
+            'live_id': live_id
+        }
         while len(audios_tts) > 20:
             antigo = min(audios_tts, key=lambda k: audios_tts[k]['criado'])
             audios_tts.pop(antigo, None)
 
 @app.route('/tts-audio/<audio_id>')
 def api_audio_tts(audio_id):
+    live_id = request.args.get("v", "").strip()
+    if not validar_live_id_obs(live_id):
+        return Response("Informe um ID de live válido no parâmetro v.", status=400)
     with lock_audios_tts:
         item = audios_tts.get(audio_id)
-        if item is None or time.time() - item['criado'] > 300:
+        if (
+            item is None
+            or time.time() - item['criado'] > 300
+            or item.get("live_id") != live_id
+        ):
             audios_tts.pop(audio_id, None)
             return Response('Áudio não encontrado ou expirado.', status=404)
         conteudo = item['conteudo']
     return Response(conteudo, mimetype='audio/mpeg', headers={'Cache-Control': 'no-store', 'Content-Length': str(len(conteudo))})
 
 def enviar_tts_overlay(pedido):
+    live_id = str(pedido.get("live_id") or LIVE_ID or "").strip()
+    if not validar_live_id_obs(live_id):
+        print("[OBS] TTS descartado: ID da live ausente ou inválido.")
+        return
+    pedido["live_id"] = live_id
+    if pedido.get("audio_url") and "?" not in pedido["audio_url"]:
+        pedido["audio_url"] += "?v=" + live_id
     mensagem = json.dumps({"tipo": "tts", "tts": pedido}, ensure_ascii=False)
     enviados = 0
     desconectados = []
     with lock_websocket:
         for cliente in list(clientes_websocket):
+            if cliente["live_id"] != live_id:
+                continue
             try:
-                cliente.send(mensagem)
+                cliente["ws"].send(mensagem)
                 enviados += 1
             except Exception:
                 desconectados.append(cliente)
@@ -3898,61 +3933,64 @@ def enviar_tts_overlay(pedido):
             except ValueError:
                 pass
     if enviados == 0:
-        fila_tts.put(pedido)
+        obter_fila_obs(filas_obs_tts, live_id).put(pedido)
 
 
 def enviar_som_overlay(pedido):
-
-    mensagem = json.dumps({
-        "tipo": "som",
-        "som": pedido
-    }, ensure_ascii=False)
-
+    live_id = str(pedido.get("live_id") or LIVE_ID or "").strip()
+    if not validar_live_id_obs(live_id):
+        print("[OBS] Som descartado: ID da live ausente ou inválido.")
+        return
+    pedido["live_id"] = live_id
+    mensagem = json.dumps({"tipo": "som", "som": pedido}, ensure_ascii=False)
     enviados = 0
     desconectados = []
-
     with lock_websocket:
         for cliente in list(clientes_websocket):
+            if cliente["live_id"] != live_id:
+                continue
             try:
-                cliente.send(mensagem)
+                cliente["ws"].send(mensagem)
                 enviados += 1
             except Exception:
                 desconectados.append(cliente)
-
         for cliente in desconectados:
             try:
                 clientes_websocket.remove(cliente)
             except ValueError:
                 pass
-
-    # Mantém compatibilidade com o endpoint antigo e não perde pedidos
-    # caso ainda não exista nenhum navegador OBS conectado.
     if enviados == 0:
-        fila_sons.put(pedido)
+        obter_fila_obs(filas_obs_sons, live_id).put(pedido)
 
 
 @app.route("/api/proximo")
 def api_proximo():
-
+    live_id = request.args.get("v", "").strip()
+    if not validar_live_id_obs(live_id):
+        return jsonify({"erro": "Informe um ID de live válido no parâmetro v."}), 400
     try:
-
-        pedido = fila_sons.get_nowait()
-
-        return jsonify({
-            "som": pedido
-        })
-
+        pedido = obter_fila_obs(filas_obs_sons, live_id).get_nowait()
+        return jsonify({"som": pedido})
     except queue.Empty:
-
-        return jsonify({
-            "som": None
-        })
+        return jsonify({"som": None})
 
 
 @app.route("/api/status")
 def api_status():
+    live_id = request.args.get("v", "").strip()
+    if live_id and not validar_live_id_obs(live_id):
+        return jsonify({"erro": "ID de live inválido."}), 400
     with lock_websocket:
-        clientes_ativos = len(clientes_websocket)
+        clientes = list(clientes_websocket)
+    if live_id:
+        clientes_ativos = sum(1 for c in clientes if c["live_id"] == live_id)
+        sons_pendentes = obter_fila_obs(filas_obs_sons, live_id).qsize()
+        tts_pendentes = obter_fila_obs(filas_obs_tts, live_id).qsize()
+    else:
+        clientes_ativos = len(clientes)
+        with lock_websocket:
+            sons_pendentes = sum(f.qsize() for f in filas_obs_sons.values())
+            tts_pendentes = sum(f.qsize() for f in filas_obs_tts.values())
     with lock_tts:
         estatisticas = dict(estatisticas_tts)
     with lock_audios_tts:
@@ -3960,13 +3998,14 @@ def api_status():
 
     return jsonify({
         "servidor": "online",
+        "live_id": live_id or None,
         "websocket": {
             "conectado": clientes_ativos > 0,
             "clientes_ativos": clientes_ativos
         },
         "filas": {
-            "sons_pendentes": fila_sons.qsize(),
-            "tts_pendentes_envio": fila_tts.qsize(),
+            "sons_pendentes": sons_pendentes,
+            "tts_pendentes_envio": tts_pendentes,
             "tts_aguardando_geracao": fila_geracao_tts.qsize()
         },
         "tts": {
@@ -4197,7 +4236,6 @@ def processar_eventos_chat():
 
             elif comando == ".tempo":
                 comando_tempo(channel_id, nome)
-
             elif comando == ".somgratis":
                 comando_somgratis(channel_id, nome)
 
@@ -4897,8 +4935,7 @@ def monitorar_live(modo_automatico=False):
                         abrir_chat(LIVE_ID)
                         if modo_atual == "selenium":
                             iniciar_leitor_selenium()
-                    except Exception as erro:
-                        print("[CHAT] Erro ao abrir o chat da nova live:", erro)
+                    except Exception as erro:                        print("[CHAT] Erro ao abrir o chat da nova live:", erro)
                     trocar_live = True
                     break
 
@@ -5003,6 +5040,7 @@ def main():
         modo_automatico = selecionar_live_inicial()
         preparar_nova_live(LIVE_ID)
         print("[CONFIG] Live selecionada:", LIVE_ID)
+        print(f"[OBS] URL da fonte de navegador: /obs?v={LIVE_ID}")
 
         iniciar_flask()
 
