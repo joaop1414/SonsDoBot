@@ -303,9 +303,11 @@ CANAL = "@jp1414"
 BOT_CHANNEL_ID = "UCsB0k0xMKhsbUiOqydSrUNg"
 SORTEIO_ADMIN_CHANNEL_ID = "UCc99udhXgbyA3C-nPr3D2Uw"
 LIVE_ID = None
+# Sinaliza quando o OBS informar uma transmissão pela URL /obs?v=ID.
+evento_live_disponivel = threading.Event()
+lock_live_obs = threading.Lock()
 
-# Quando nenhum ID/link é informado na inicialização, procura
-# automaticamente a transmissão mais recente do canal.
+# Intervalo usado para aguardar a primeira conexão do OBS.
 INTERVALO_VERIFICACAO_LIVE = 20
 TIMEOUT_BUSCA_LIVE = 15
 
@@ -3864,13 +3866,23 @@ def pagina_inicial():
 
 @app.route("/obs")
 def pagina_obs():
+    global LIVE_ID
     live_id = request.args.get("v", "").strip()
     if not validar_live_id_obs(live_id):
         return Response(
-            "ID da live inválido. Use /obs?v=ID_DA_LIVE (ID do YouTube com 11 caracteres).",
+            "ID da live inválido. O OBS deve abrir /obs?v=ID_DA_LIVE (11 caracteres).",
             status=400,
             mimetype="text/plain"
         )
+
+    # A própria requisição da fonte de navegador registra a live no backend.
+    # Não depende de input() no console nem de uma chamada JavaScript separada.
+    with lock_live_obs:
+        live_anterior = LIVE_ID
+        if live_anterior != live_id:
+            LIVE_ID = live_id
+            evento_live_disponivel.set()
+            print(f"[OBS] ID de transmissão recebido: {live_id}")
     return Response(PAGINA_OBS, mimetype="text/html")
 
 
@@ -4909,6 +4921,28 @@ def monitorar_live(modo_automatico=False):
         while rodando and not trocar_live:
             agora = time.time()
 
+            # Se o OBS informar outra transmissão pela URL, troca o leitor
+            # sem consultar o canal configurado nem pedir um ID no terminal.
+            novo_id_obs = LIVE_ID
+            if novo_id_obs and novo_id_obs != id_conectado:
+                print(f"[OBS] Nova transmissão recebida: {novo_id_obs}")
+                if chat:
+                    try:
+                        chat.terminate()
+                    except Exception:
+                        pass
+                    chat = None
+                preparar_nova_live(novo_id_obs)
+                try:
+                    abrir_chat(LIVE_ID)
+                    if modo_atual == "selenium":
+                        iniciar_leitor_selenium()
+                except Exception as erro:
+                    print("[CHAT] Erro ao abrir a live informada pelo OBS:", erro)
+                    time.sleep(5)
+                trocar_live = True
+                break
+
             if modo_atual == "pytchat":
                 try:
                     ativo = chat is not None and chat.is_alive()
@@ -5078,30 +5112,35 @@ def main():
     print("[CONFIG] Recompensa por participação:", RECOMPENSA, "moeda(s) a cada", INTERVALO_RECOMPENSA, "segundos")
     print("[CONFIG] Bônus:", BONUS_POR_MENSAGENS, "moedas a cada", MENSAGENS_PARA_BONUS, "mensagens válidas")
     print("[CONFIG] Limite:", LIMITE_RECOMPENSA_HORA, "moedas por jogador/hora")
-
     print("[CONFIG] Perfil:", PERFIL)
     print("[CONFIG] Leitor do chat:", LEITOR_CHAT)
     print("[TTS] Provedor: Fish Audio | Modelo gratuito:", FISH_AUDIO_MODEL)
     print("[TTS] Chave API:", "configurada" if FISH_API_KEY else "NÃO CONFIGURADA")
 
     try:
-
-        modo_automatico = selecionar_live_inicial()
-        preparar_nova_live(LIVE_ID)
-        print("[CONFIG] Live selecionada:", LIVE_ID)
-        print(f"[OBS] URL da fonte de navegador: /obs?v={LIVE_ID}")
-
+        # O painel e a fonte do OBS ficam disponíveis antes de qualquer
+        # espera por uma transmissão. O primeiro GET /obs?v=ID seleciona a live.
         iniciar_flask()
+        print(f"[LIVE] Aguardando o OBS informar a transmissão pela porta {FLASK_PORTA}...")
+        print(f"[OBS] Configure a fonte de navegador com a URL: http://SEU_HOST:{FLASK_PORTA}/obs?v=ID_DA_LIVE")
+
+        while rodando and not evento_live_disponivel.wait(timeout=1):
+            pass
+
+        if not rodando or not LIVE_ID:
+            return
+
+        live_id_inicial = LIVE_ID
+        preparar_nova_live(live_id_inicial)
+        print("[CONFIG] Live recebida do OBS:", LIVE_ID)
 
         abrir_navegador()
-
         abrir_chat(LIVE_ID)
 
         thread_processador = threading.Thread(
             target=processar_eventos_chat,
             daemon=True
         )
-
         thread_processador.start()
 
         thread_sorteio_global = threading.Thread(
@@ -5114,7 +5153,6 @@ def main():
             target=processar_recompensas,
             daemon=True
         )
-
         thread_recompensas.start()
 
         thread_tts = threading.Thread(
@@ -5127,21 +5165,19 @@ def main():
             target=receber_mensagens,
             daemon=True
         )
-
         thread_terminal.start()
 
-        monitorar_live(modo_automatico)
+        # O ID é controlado pela fonte do OBS; não há seleção manual/automática
+        # pelo terminal nesta inicialização.
+        monitorar_live(modo_automatico=False)
 
     except KeyboardInterrupt:
-
-        print("\n[MAIN] Interrompido pelo usuário.")
+        print("\\n[MAIN] Interrompido pelo usuário.")
 
     except Exception as erro:
-
         print("[MAIN] Erro:", erro)
 
     finally:
-
         encerrar()
 
 
