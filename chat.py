@@ -4583,6 +4583,15 @@ def iniciar_leitor_selenium():
     print(f"[CHAT/SELENIUM] Leitor ativado. Alvo observado: {resultado.get('alvo')}.")
 
 
+def preparar_leitor_selenium(live_id=None):
+    """Garante Chromium, abre a live correta e instala o observador do chat."""
+    global driver
+    if driver is None:
+        abrir_navegador()
+    abrir_chat(live_id or LIVE_ID)
+    iniciar_leitor_selenium()
+
+
 def ler_chat_selenium():
     """Retira mensagens novas detectadas pelo MutationObserver."""
     if not driver:
@@ -4933,13 +4942,12 @@ def monitorar_live(modo_automatico=False):
                         pass
                     chat = None
                 preparar_nova_live(novo_id_obs)
-                try:
-                    abrir_chat(LIVE_ID)
-                    if modo_atual == "selenium":
-                        iniciar_leitor_selenium()
-                except Exception as erro:
-                    print("[CHAT] Erro ao abrir a live informada pelo OBS:", erro)
-                    time.sleep(5)
+                if modo_atual == "selenium":
+                    try:
+                        preparar_leitor_selenium(LIVE_ID)
+                    except Exception as erro:
+                        print("[CHAT/SELENIUM] Não foi possível abrir a nova live:", erro)
+                        proxima_tentativa_selenium = time.time() + 5
                 trocar_live = True
                 break
 
@@ -4959,7 +4967,7 @@ def monitorar_live(modo_automatico=False):
                     chat = None
                     modo_atual = "selenium"
                     try:
-                        iniciar_leitor_selenium()
+                        preparar_leitor_selenium(LIVE_ID)
                         erros_selenium = 0
                     except Exception as erro:
                         print("[CHAT/SELENIUM] Falha ao ativar fallback:", erro)
@@ -5004,7 +5012,7 @@ def monitorar_live(modo_automatico=False):
                     if agora >= proxima_tentativa_selenium:
                         proxima_tentativa_selenium = agora + 5
                         try:
-                            iniciar_leitor_selenium()
+                            preparar_leitor_selenium(LIVE_ID)
                         except Exception as erro2:
                             print("[CHAT/SELENIUM] Não foi possível reativar:", erro2)
 
@@ -5014,11 +5022,11 @@ def monitorar_live(modo_automatico=False):
                 if novo_id and novo_id != LIVE_ID:
                     print(f"[LIVE] Nova transmissão detectada: {novo_id}")
                     preparar_nova_live(novo_id)
-                    try:
-                        abrir_chat(LIVE_ID)
-                        if modo_atual == "selenium":
-                            iniciar_leitor_selenium()
-                    except Exception as erro:                        print("[CHAT] Erro ao abrir o chat da nova live:", erro)
+                    if modo_atual == "selenium":
+                        try:
+                            preparar_leitor_selenium(LIVE_ID)
+                        except Exception as erro:
+                            print("[CHAT/SELENIUM] Erro ao abrir o chat da nova live:", erro)
                     trocar_live = True
                     break
 
@@ -5053,11 +5061,12 @@ def monitorar_live(modo_automatico=False):
             if novo_id and novo_id != id_conectado:
                 preparar_nova_live(novo_id)
                 print(f"[LIVE] Mudando para a nova transmissão: {LIVE_ID}")
-                try:
-                    abrir_chat(LIVE_ID)
-                except Exception as erro:
-                    print("[CHAT] Erro ao abrir o chat da nova live:", erro)
-                    time.sleep(5)
+                if modo_atual == "selenium":
+                    try:
+                        preparar_leitor_selenium(LIVE_ID)
+                    except Exception as erro:
+                        print("[CHAT/SELENIUM] Erro ao abrir o chat da nova live:", erro)
+                        time.sleep(5)
             elif not novo_id:
                 print("[LIVE] Nenhuma live ativa encontrada; tentando novamente.")
                 time.sleep(INTERVALO_VERIFICACAO_LIVE)
@@ -5134,8 +5143,10 @@ def main():
         preparar_nova_live(live_id_inicial)
         print("[CONFIG] Live recebida do OBS:", LIVE_ID)
 
-        abrir_navegador()
-        abrir_chat(LIVE_ID)
+        # Pytchat não depende de Chromium/ChromeDriver. O navegador só é
+        # iniciado quando Selenium foi selecionado explicitamente.
+        if str(LEITOR_CHAT).strip().lower() == "selenium":
+            preparar_leitor_selenium(LIVE_ID)
 
         thread_processador = threading.Thread(
             target=processar_eventos_chat,
