@@ -3948,6 +3948,201 @@ app.register_blueprint(painel)
 sock = Sock(app)
 
 
+
+# ============================================================
+# CONTROLE REMOTO DO SELENIUM (painel protegido por senha)
+# ============================================================
+
+SELENIUM_CONTROL_PASSWORD = os.environ.get("SELENIUM_CONTROL_PASSWORD", "").strip()
+controle_login_falhas = {}
+lock_controle_login = threading.Lock()
+lock_controle_selenium = threading.RLock()
+
+
+def _controle_autenticado():
+    return bool(session.get("selenium_control_ok"))
+
+
+def _controle_exigir_login():
+    if not SELENIUM_CONTROL_PASSWORD:
+        return Response(
+            "Controle remoto desativado. Configure SELENIUM_CONTROL_PASSWORD no arquivo .env.",
+            status=503,
+            mimetype="text/plain"
+        )
+    if not _controle_autenticado():
+        abort(401)
+    return None
+
+
+@app.route("/controle", methods=["GET", "POST"])
+def selenium_controle():
+    if not SELENIUM_CONTROL_PASSWORD:
+        return _controle_exigir_login()
+
+    if not session.get("_controle_csrf"):
+        session["_controle_csrf"] = secrets.token_urlsafe(32)
+
+    if request.method == "POST":
+        token = request.form.get("_csrf", "")
+        esperado = session.get("_controle_csrf", "")
+        if not token or not esperado or not hmac.compare_digest(token, esperado):
+            abort(403)
+
+        ip = request.remote_addr or "desconhecido"
+        agora = time.time()
+        with lock_controle_login:
+            falhas = controle_login_falhas.get(ip, {"quantidade": 0, "bloqueado_ate": 0})
+            if agora < falhas["bloqueado_ate"]:
+                return Response("Muitas tentativas. Aguarde 60 segundos.", status=429)
+            senha_informada = request.form.get("senha", "")
+            if hmac.compare_digest(senha_informada, SELENIUM_CONTROL_PASSWORD):
+                controle_login_falhas.pop(ip, None)
+                session.clear()
+                session["selenium_control_ok"] = True
+                session["_controle_csrf"] = secrets.token_urlsafe(32)
+                return redirect("/controle")
+            falhas["quantidade"] += 1
+            if falhas["quantidade"] >= 5:
+                falhas["quantidade"] = 0
+                falhas["bloqueado_ate"] = agora + 60
+            controle_login_falhas[ip] = falhas
+
+    if not _controle_autenticado():
+        return Response("""<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Controle do Selenium</title>
+<style>
+body{margin:0;background:#10131b;color:#edf1f7;font:16px Arial;display:grid;min-height:100vh;place-items:center}
+form{background:#1b2130;padding:28px;border-radius:14px;width:min(340px,85vw)}
+input,button{box-sizing:border-box;width:100%;padding:13px;margin-top:12px;border-radius:8px}
+input{background:#101722;color:white;border:1px solid #46516a}button{border:0;background:#6d8cff;color:white;font-weight:bold;cursor:pointer}
+</style><form method="post"><h2>Controle remoto</h2><p>Digite a senha definida no arquivo .env.</p>
+<input type="hidden" name="_csrf" value=""" + session["_controle_csrf"] + """>
+<input name="senha" type="password" placeholder="Senha" autocomplete="current-password" required autofocus>
+<button type="submit">Entrar</button></form></html>""", mimetype="text/html")
+
+    csrf = session.get("_controle_csrf", "")
+    pagina = r"""<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Controle do Selenium</title><style>
+*{box-sizing:border-box}body{margin:0;background:#10131b;color:#edf1f7;font:14px Arial}
+header{padding:12px 16px;background:#1b2130;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+button,input{padding:9px;border-radius:7px;border:1px solid #46516a;background:#202a3d;color:white}
+button{cursor:pointer}main{padding:12px;max-width:1200px;margin:auto}
+#tela{display:block;width:100%;height:auto;max-height:75vh;object-fit:contain;background:#080a0f;border:1px solid #46516a;cursor:crosshair;touch-action:none}
+.barra{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.barra input{flex:1;min-width:180px}
+#texto{min-width:200px;flex:1}#status{color:#aeb9ca;margin:8px 0}
+</style></head><body>
+<header><strong>Controle do Chrome / Selenium</strong><form method="post" action="/controle/sair"><button>Sair</button></form></header>
+<main><p>Clique na tela para interagir. Use o campo abaixo para digitar. A imagem atualiza automaticamente.</p>
+<div class="barra"><input id="url" placeholder="https://accounts.google.com/"><button id="abrir">Abrir endereço</button><button id="atualizar">Atualizar tela</button></div>
+<img id="tela" src="/controle/tela" alt="Tela do Chrome">
+<div class="barra"><input id="texto" placeholder="Texto para digitar no Chrome"><button id="digitar">Digitar</button><button id="enter">Enter</button><button id="tab">Tab</button><button id="esc">Esc</button></div>
+<div id="status">Conectado ao painel.</div>
+</main><script>
+const csrf = "__CSRF__";
+const tela = document.getElementById("tela");
+const statusEl = document.getElementById("status");
+let atualizando = false;
+async function acao(dados){
+ const r=await fetch("/controle/acao",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf},body:JSON.stringify(dados)});
+ const t=await r.text(); if(!r.ok) throw new Error(t||("HTTP "+r.status)); statusEl.textContent=t||"Comando enviado.";
+}
+function atualizar(){if(!atualizando){atualizando=true;tela.src="/controle/tela?t="+Date.now();}}
+tela.onload=()=>{atualizando=false;};tela.onerror=()=>{atualizando=false;statusEl.textContent="Não foi possível capturar a tela.";};
+setInterval(atualizar,1200);
+tela.addEventListener("click",async e=>{const r=tela.getBoundingClientRect();try{await acao({acao:"click",x:(e.clientX-r.left)*window.innerWidth/r.width,y:(e.clientY-r.top)*window.innerHeight/r.height});}catch(x){statusEl.textContent=x.message;}});
+tela.addEventListener("wheel",async e=>{e.preventDefault();try{await acao({acao:"scroll",delta:e.deltaY});}catch(x){statusEl.textContent=x.message;}},{passive:false});
+document.getElementById("digitar").onclick=async()=>{try{await acao({acao:"type",texto:document.getElementById("texto").value});document.getElementById("texto").value="";}catch(x){statusEl.textContent=x.message;}};
+document.getElementById("abrir").onclick=async()=>{try{await acao({acao:"navigate",url:document.getElementById("url").value});}catch(x){statusEl.textContent=x.message;}};
+document.getElementById("atualizar").onclick=atualizar;
+for(const [id,key] of [["enter","ENTER"],["tab","TAB"],["esc","ESCAPE"]])document.getElementById(id).onclick=async()=>{try{await acao({acao:"key",key});}catch(x){statusEl.textContent=x.message;}};
+document.addEventListener("keydown",async e=>{if(e.target.tagName==="INPUT")return;const map={Enter:"ENTER",Tab:"TAB",Escape:"ESCAPE",Backspace:"BACKSPACE",ArrowUp:"ARROW_UP",ArrowDown:"ARROW_DOWN",ArrowLeft:"ARROW_LEFT",ArrowRight:"ARROW_RIGHT"};if(map[e.key]){e.preventDefault();try{await acao({acao:"key",key:map[e.key]});}catch(x){statusEl.textContent=x.message;}}});
+</script></body></html>"""
+    pagina = pagina.replace("__CSRF__", csrf)
+    return Response(pagina, mimetype="text/html")
+
+
+@app.route("/controle/sair", methods=["POST"])
+def selenium_controle_sair():
+    if not _controle_autenticado():
+        return redirect("/controle")
+    session.clear()
+    return redirect("/controle")
+
+
+@app.route("/controle/tela", methods=["GET"])
+def selenium_controle_tela():
+    bloqueio = _controle_exigir_login()
+    if bloqueio:
+        return bloqueio
+    if driver is None:
+        return Response("O Chrome ainda não foi iniciado.", status=503)
+    try:
+        with lock_controle_selenium:
+            imagem = driver.get_screenshot_as_png()
+        resposta = Response(imagem, mimetype="image/png")
+        resposta.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        return resposta
+    except Exception as erro:
+        return Response("Falha ao capturar a tela: " + str(erro)[:300], status=503)
+
+
+@app.route("/controle/acao", methods=["POST"])
+def selenium_controle_acao():
+    bloqueio = _controle_exigir_login()
+    if bloqueio:
+        return bloqueio
+    token = request.headers.get("X-CSRF-Token", "")
+    esperado = session.get("_controle_csrf", "")
+    if not token or not esperado or not hmac.compare_digest(token, esperado):
+        abort(403)
+    if driver is None:
+        return Response("O Chrome ainda não foi iniciado.", status=503)
+
+    dados = request.get_json(silent=True) or {}
+    acao = str(dados.get("acao", "")).lower()
+    try:
+        with lock_controle_selenium:
+            if acao == "click":
+                x = max(0, min(int(float(dados.get("x", 0))), driver.execute_script("return window.innerWidth") - 1))
+                y = max(0, min(int(float(dados.get("y", 0))), driver.execute_script("return window.innerHeight") - 1))
+                driver.execute_script(
+                    "const e=document.elementFromPoint(arguments[0],arguments[1]);"
+                    "if(e){e.focus();e.click();}", x, y
+                )
+            elif acao == "type":
+                texto = str(dados.get("texto", ""))[:2000]
+                driver.switch_to.active_element.send_keys(texto)
+            elif acao == "key":
+                permitidas = {
+                    "ENTER": Keys.ENTER, "TAB": Keys.TAB, "ESCAPE": Keys.ESCAPE,
+                    "BACKSPACE": Keys.BACKSPACE, "ARROW_UP": Keys.ARROW_UP,
+                    "ARROW_DOWN": Keys.ARROW_DOWN, "ARROW_LEFT": Keys.ARROW_LEFT,
+                    "ARROW_RIGHT": Keys.ARROW_RIGHT
+                }
+                tecla = str(dados.get("key", "")).upper()
+                if tecla not in permitidas:
+                    return Response("Tecla não permitida.", status=400)
+                driver.switch_to.active_element.send_keys(permitidas[tecla])
+            elif acao == "scroll":
+                delta = max(-2000, min(2000, int(float(dados.get("delta", 0)))))
+                driver.execute_script("window.scrollBy(0, arguments[0]);", delta)
+            elif acao == "navigate":
+                from urllib.parse import urlparse
+                endereco = str(dados.get("url", "")).strip()
+                parsed = urlparse(endereco)
+                if parsed.scheme != "https" or not parsed.netloc:
+                    return Response("Use um endereço HTTPS válido.", status=400)
+                driver.get(endereco)
+            else:
+                return Response("Ação desconhecida.", status=400)
+        return Response("Comando executado.")
+    except Exception as erro:
+        return Response("Falha ao executar comando: " + str(erro)[:400], status=500)
+
+
 PAGINA_OBS = """
 <!DOCTYPE html>
 <html lang="pt-BR">
