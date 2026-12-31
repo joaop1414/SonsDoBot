@@ -70,8 +70,14 @@ def _conexao():
     con = _db()
     try:
         yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     finally:
         con.close()
+
+
 def _segredo():
     return os.environ.get("SONS_SECRET_KEY", "").encode()
 
