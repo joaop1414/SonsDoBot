@@ -90,7 +90,9 @@ def _autenticado(fn):
     return wrapper
 
 def _pagina(conteudo):
-    conteudo = conteudo.replace("{{csrf}}", session.get("_csrf", ""))
+    if not session.get("_csrf"):
+        session["_csrf"] = secrets.token_urlsafe(32)
+    conteudo = conteudo.replace("{{csrf}}", session["_csrf"])
     return render_template_string(BASE, conteudo=conteudo)
 
 @painel.before_request
@@ -129,7 +131,7 @@ def cadastro():
                 return redirect(url_for("painel.painel_usuario"))
             except sqlite3.IntegrityError:
                 flash("Esse e-mail já está cadastrado.")
-    html = """<section><h2>Criar conta</h2><form method="post"><input type="hidden" name="_csrf" value="{{csrf}}">
+    html = """<section><h2>Criar conta</h2><form method="post"><input type="hidden" name="_csrf" value="{{csrf}}"><input type="hidden" name="_csrf" value="{{csrf}}">
     <label>Nome</label><input name="nome" maxlength="60" required>
     <label>E-mail</label><input name="email" type="email" required>
     <label>Senha (mínimo 10 caracteres)</label><input name="senha" type="password" minlength="10" required>
@@ -154,7 +156,7 @@ def login():
             session["usuario_id"] = u["id"]
             return redirect(url_for("painel.painel_usuario"))
         flash("E-mail ou senha incorretos.")
-    html = """<section><h2>Entrar</h2><form method="post">
+    html = """<section><h2>Entrar</h2><form method="post"><input type="hidden" name="_csrf" value="{{csrf}}">
     <label>E-mail</label><input name="email" type="email" required>
     <label>Senha</label><input name="senha" type="password" required>
     <button>Entrar</button></form><p>Não tem conta? <a href="/cadastro">Criar conta</a></p></section>"""
@@ -208,8 +210,8 @@ def painel_usuario():
     def checks(lang, selected):
         return "".join(f'<label class="voice"><input type="checkbox" name="vozes_{lang}" value="{v}" {"checked" if v in selected else ""}><span>{lang.upper()} — Voz {i+1} <small>({v[:8]}…)</small></span></label>' for i,v in enumerate(VOZES_PADRAO[lang]))
     html = f"""<section><h2>Olá, {usuario['nome']}</h2><p>Conta: {usuario['email']}</p>
-    <form method="post"><h3>Fish Audio</h3><label>API key</label>
-    <input name="fish_key" type="password" autocomplete="new-password" placeholder="{"Chave já salva — digite para substituir" if tem_chave else "Cole sua API key"}">
+    <form method="post"><input type="hidden" name="_csrf" value="{{csrf}}"><h3>Fish Audio</h3><label>API key</label>
+    <input name="fish_key" type="password" autocomplete="new-password" placeholder="Digite para substituir a chave salva">
     <label class="voice"><input type="checkbox" name="manter_chave" value="1" checked>Manter a chave salva se o campo ficar vazio</label>
     <p class="muted">A chave é criptografada no servidor e nunca é exibida novamente.</p>
     <h3>Vozes em português</h3>{checks("pt",pt_sel)}
