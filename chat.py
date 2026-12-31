@@ -2478,7 +2478,15 @@ def comando_somgratis(channel_id, nome):
         enviar_mensagem(f"{nome}, não há sons disponíveis.")
         return
     som = random.choice(list(catalogo.values()))
-    fila_sons.put({"id": next(contador_sons), "nome": som["nome"], "arquivo": som["arquivo"], "url": som["url"], "preco": 0, "jogador": nome})
+    enviar_som_overlay({
+        "id": next(contador_sons),
+        "live_id": LIVE_ID,
+        "nome": som["nome"],
+        "arquivo": som["arquivo"],
+        "url": som["url"],
+        "preco": 0,
+        "jogador": nome
+    })
     with lock_transacoes:
         dados = firebase_buscar_jogador(channel_id)
         if dados is not None:
