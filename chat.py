@@ -1182,22 +1182,42 @@ def configurar_user_agent():
 
 def preparar_chrome_enviado():
     """
-    Procura os dois ZIPs enviados pelo gerenciador de arquivos da hospedagem
-    na raiz do projeto, extrai-os em uma pasta própria e retorna os binários.
+    Localiza Chrome for Testing já extraído na raiz ou em uma subpasta.
+    Se encontrar apenas os ZIPs na raiz, também consegue extraí-los.
     """
     base_dir = os.path.dirname(os.path.abspath(__file__))
+
+    # Primeiro procura pastas que o usuário pode já ter extraído manualmente.
+    pares = [
+        (
+            os.path.join(base_dir, "chrome-linux64", "chrome"),
+            os.path.join(base_dir, "chromedriver-linux64", "chromedriver"),
+        ),
+        (
+            os.path.join(base_dir, "chrome-for-testing-uploaded", "chrome-linux64", "chrome"),
+            os.path.join(base_dir, "chrome-for-testing-uploaded", "chromedriver-linux64", "chromedriver"),
+        ),
+        (
+            os.path.join(base_dir, "chrome", "chrome-linux64", "chrome"),
+            os.path.join(base_dir, "chrome", "chromedriver-linux64", "chromedriver"),
+        ),
+    ]
+
+    for chrome_bin, driver_bin in pares:
+        if os.path.isfile(chrome_bin) and os.path.isfile(driver_bin):
+            for executavel in (chrome_bin, driver_bin):
+                os.chmod(executavel, os.stat(executavel).st_mode | 0o111)
+            print(f"[NAVEGADOR] Chrome já extraído encontrado: {chrome_bin}")
+            print(f"[NAVEGADOR] ChromeDriver já extraído encontrado: {driver_bin}")
+            return chrome_bin, driver_bin
+
+    # Compatibilidade: se os ZIPs ainda estiverem na raiz, extrai-os.
     chrome_zip = os.path.join(base_dir, "chrome-linux64.zip")
     driver_zip = os.path.join(base_dir, "chromedriver-linux64.zip")
-
     if not (os.path.isfile(chrome_zip) and os.path.isfile(driver_zip)):
-        faltando = []
-        if not os.path.isfile(chrome_zip):
-            faltando.append("chrome-linux64.zip")
-        if not os.path.isfile(driver_zip):
-            faltando.append("chromedriver-linux64.zip")
         print(
-            "[NAVEGADOR] Pacotes enviados não encontrados na raiz "
-            f"({', '.join(faltando)}). Será usado o método automático."
+            "[NAVEGADOR] Não encontrei os binários extraídos nem os dois ZIPs "
+            "na raiz. Será usado o método automático."
         )
         return None, None
 
