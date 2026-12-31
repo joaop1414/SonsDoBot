@@ -2,7 +2,7 @@ Flask
 flask-sock
 requests
 pytchat
-selenium
+selenium>=4.52.0
 firebase-admin
 cryptography
 python-dotenv
