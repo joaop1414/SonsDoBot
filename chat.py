@@ -1,10 +1,34 @@
 
 import os
-from dotenv import load_dotenv
 
-# Carrega o .env localizado ao lado deste arquivo, sem sobrescrever
-# variáveis já definidas no ambiente (ex.: variáveis da Altare).
-load_dotenv(dotenv_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), override=False)
+# Carrega .env sem dependências externas. Variáveis já definidas no
+# ambiente (ex.: Altare) sempre têm prioridade sobre o arquivo.
+def carregar_arquivo_env(caminho):
+    try:
+        with open(caminho, "r", encoding="utf-8-sig") as arquivo:
+            for linha in arquivo:
+                linha = linha.strip()
+                if not linha or linha.startswith("#"):
+                    continue
+                if linha.startswith("export "):
+                    linha = linha[7:].strip()
+                if "=" not in linha:
+                    continue
+                chave, valor = linha.split("=", 1)
+                chave = chave.strip()
+                valor = valor.strip()
+                if not chave or chave in os.environ:
+                    continue
+                if len(valor) >= 2 and valor[0] == valor[-1] and valor[0] in ("'", '"'):
+                    valor = valor[1:-1]
+                elif " #" in valor:
+                    valor = valor.split(" #", 1)[0].rstrip()
+                os.environ[chave] = valor
+
+    except FileNotFoundError:
+        pass
+
+carregar_arquivo_env(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 import time
 import base64
