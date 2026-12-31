@@ -2814,7 +2814,8 @@ def comando_sorteio(channel_id, nome):
     if not sucesso:
         enviar_mensagem(f"{nome}, você já está participando do sorteio global!")
         return
-    atual = firebase_buscar_sorteio_global() or {}    if not atual.get("ativo"):
+    atual = firebase_buscar_sorteio_global() or {}
+    if not atual.get("ativo"):
         try:
             sessao.delete(
                 FIREBASE_URL + f"sorteio_global/participantes/{channel_id}.json",
