@@ -3040,17 +3040,26 @@ def comando_admin_sorteio(argumento, nome_admin, admin_channel_id):
                 "id": uuid.uuid4().hex, "tipo": "encerrado",
                 "premio": premio, "vencedor": evento_vencedor, "em": int(time.time())
             }
+            historico_id = f"{int(time.time())}_{uuid.uuid4().hex[:8]}"
+            historico = {
+                "premio": premio,
+                "vencedor": evento_vencedor,
+                "quantidade_participantes": len(participantes),
+                "encerrado_em": int(time.time())
+            }
+            try:
+                resp_historico = sessao.put(
+                    FIREBASE_URL + f"sorteio_global/historico/{historico_id}.json",
+                    json=historico,
+                    timeout=TIMEOUT_FIREBASE
+                )
+                resp_historico.raise_for_status()
+            except Exception as erro:
+                print("[SORTEIO] Não consegui salvar o histórico:", erro)
             atualizacao = {
                 "ativo": False, "premio": 0, "fim_timestamp": None,
                 "vencedor": evento_vencedor, "participantes": {},
-                "evento": evento,
-                "historico": {
-                    str(int(time.time())): {
-                        "premio": premio, "vencedor": evento_vencedor,
-                        "quantidade_participantes": len(participantes),
-                        "encerrado_em": int(time.time())
-                    }
-                }
+                "evento": evento
             }
         if not firebase_atualizar_sorteio_global(atualizacao):
             enviar_mensagem("Não consegui finalizar o sorteio global no Firebase.")
