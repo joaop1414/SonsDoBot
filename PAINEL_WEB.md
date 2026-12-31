@@ -1,5 +1,7 @@
 # Painel web — configuração
 
+O painel agora está embutido diretamente em `chat.py`; não é necessário enviar um arquivo `painel_web.py`. O servidor Flask escuta na porta `32843` (`0.0.0.0`).
+
 O painel é servido pelo mesmo Flask do bot:
 
 - `/cadastro`: criar conta
