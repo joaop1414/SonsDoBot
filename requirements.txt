@@ -5,3 +5,4 @@ pytchat
 selenium
 firebase-admin
 cryptography
+python-dotenv
