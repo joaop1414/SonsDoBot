@@ -1355,6 +1355,66 @@ def baixar_chrome_for_testing():
     return chrome_bin, driver_bin
 
 
+def limpar_bloqueios_perfil_chrome(perfil):
+    """Remove locks órfãos do perfil, mas nunca enquanto um Chrome o estiver usando."""
+    perfil_real = os.path.realpath(perfil)
+    processos_ativos = []
+
+    try:
+        entradas = os.listdir("/proc")
+    except OSError as erro:
+        print("[NAVEGADOR] Não foi possível verificar processos para limpar o perfil:", erro)
+        return False
+
+    for entrada in entradas:
+        if not entrada.isdigit():
+            continue
+
+        pid = int(entrada)
+        if pid == os.getpid():
+            continue
+
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as arquivo:
+                argumentos = arquivo.read().decode("utf-8", errors="replace").split("\\0")
+        except (OSError, ProcessLookupError):
+            continue
+
+        for argumento in argumentos:
+            if not argumento.startswith("--user-data-dir="):
+                continue
+
+            perfil_processo = os.path.realpath(argumento.split("=", 1)[1])
+            if perfil_processo == perfil_real:
+                processos_ativos.append(pid)
+                break
+
+    if processos_ativos:
+        print(
+            "[NAVEGADOR] Perfil ainda está em uso pelos processos Chromium "
+            + ", ".join(map(str, processos_ativos))
+            + "; os arquivos de bloqueio serão preservados."
+        )
+        return False
+
+    removidos = []
+    for nome in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        caminho = os.path.join(perfil_real, nome)
+        try:
+            if os.path.lexists(caminho):
+                os.unlink(caminho)
+                removidos.append(nome)
+        except OSError as erro:
+            print(f"[NAVEGADOR] Não foi possível remover {nome}: {erro}")
+
+    if removidos:
+        print("[NAVEGADOR] Bloqueios órfãos removidos do perfil:", ", ".join(removidos))
+    else:
+        print("[NAVEGADOR] Nenhum bloqueio órfão encontrado no perfil.")
+
+    return True
+
+
 def testar_chrome_independente(chrome_bin):
     """Executa o Chrome diretamente e captura a causa de uma falha de inicialização."""
     perfil_temporario = tempfile.mkdtemp(prefix="chrome-preflight-")
@@ -1412,6 +1472,11 @@ def abrir_navegador():
 
     os.makedirs(PERFIL, exist_ok=True)
     os.makedirs(SE_CACHE_PATH, exist_ok=True)
+
+    # A hospedagem pode preservar SingletonLock de uma instância anterior do
+    # container. Só remove esses arquivos depois de confirmar que nenhum
+    # processo Chromium atual está usando este perfil.
+    limpar_bloqueios_perfil_chrome(PERFIL)
 
     # Prioriza os ZIPs enviados pelo usuário na raiz do projeto.
     if not CHROMIUM or not CHROMEDRIVER:
