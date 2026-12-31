@@ -3,6 +3,7 @@ import os
 import platform
 import sys
 import subprocess
+import socket
 import tempfile
 
 from dotenv import load_dotenv
@@ -449,6 +450,8 @@ TIMEOUT_ENVIO = 3
 
 rodando = True
 driver = None
+chrome_process = None
+xvfb_process = None
 
 sessao = requests.Session()
 
@@ -1467,19 +1470,20 @@ def iniciar_webdriver_com_log(opcoes, driver_bin):
 
 def abrir_navegador():
 
-    global driver, CHROMIUM, CHROMEDRIVER
+    global driver, CHROMIUM, CHROMEDRIVER, chrome_process, xvfb_process
 
-    print("[NAVEGADOR] Preparando navegador...")
+    print("[NAVEGADOR] Preparando Chrome normal para conexão remota do Selenium...")
 
     os.makedirs(PERFIL, exist_ok=True)
     os.makedirs(SE_CACHE_PATH, exist_ok=True)
 
-    # A hospedagem pode preservar SingletonLock de uma instância anterior do
-    # container. Só remove esses arquivos depois de confirmar que nenhum
-    # processo Chromium atual está usando este perfil.
+    # Não inicia um segundo Chrome se já houver um processo nosso ativo.
+    if chrome_process is not None and chrome_process.poll() is None and driver is not None:
+        print("[NAVEGADOR] Chrome remoto já está conectado ao Selenium.")
+        return driver
+
     limpar_bloqueios_perfil_chrome(PERFIL)
 
-    # Prioriza os ZIPs enviados pelo usuário na raiz do projeto.
     if not CHROMIUM or not CHROMEDRIVER:
         chrome_enviado, driver_enviado = preparar_chrome_enviado()
         if chrome_enviado and not CHROMIUM:
@@ -1487,94 +1491,157 @@ def abrir_navegador():
         if driver_enviado and not CHROMEDRIVER:
             CHROMEDRIVER = driver_enviado
 
-    opcoes = Options()
-
-    # Permite informar um Chromium próprio pelas variáveis da hospedagem.
-    if CHROMIUM:
-        if not os.path.isfile(CHROMIUM):
+    chrome_bin = CHROMIUM
+    if chrome_bin:
+        if not os.path.isfile(chrome_bin):
             raise FileNotFoundError(
-                f"CHROMIUM_PATH aponta para um arquivo inexistente: {CHROMIUM}"
+                f"CHROMIUM_PATH aponta para um arquivo inexistente: {chrome_bin}"
             )
-        opcoes.binary_location = CHROMIUM
     else:
-        # Aproveita um navegador já instalado, se existir.
         for nome_binario in (
             "chromium", "chromium-browser", "google-chrome",
             "google-chrome-stable", "chrome"
         ):
             encontrado = shutil.which(nome_binario)
             if encontrado:
-                opcoes.binary_location = encontrado
-                print(f"[NAVEGADOR] Navegador encontrado: {encontrado}")
+                chrome_bin = encontrado
                 break
 
-    # Se não houver navegador no container, Selenium Manager baixa
-    # Chrome for Testing estável e o ChromeDriver compatível.
-    if not opcoes.binary_location:
+    if not chrome_bin:
         versao = os.environ.get("SE_BROWSER_VERSION", "stable").strip() or "stable"
-        opcoes.browser_version = versao
         print(
-            "[NAVEGADOR] Nenhum Chromium local encontrado. "
-            f"O Selenium Manager tentará baixar Chrome for Testing ({versao}) "
-            "e o ChromeDriver correspondente."
+            "[NAVEGADOR] Nenhum Chrome local encontrado. "
+            "O Selenium Manager será usado apenas para localizar/baixar os binários."
+        )
+        chrome_bin, driver_bin = baixar_chrome_for_testing()
+        if not CHROMEDRIVER:
+            CHROMEDRIVER = driver_bin
+
+    corrigir_permissoes_chrome(chrome_bin)
+    print("[NAVEGADOR] Chrome selecionado:", chrome_bin)
+    testar_chrome_independente(chrome_bin)
+
+    # Um Chrome sem --headless precisa de um display. Em hospedagens sem
+    # desktop, tenta criar uma tela virtual Xvfb, se o pacote estiver disponível.
+    ambiente_chrome = os.environ.copy()
+    display_configurado = ambiente_chrome.get("DISPLAY", "").strip()
+    display_forcado = os.environ.get("CHROME_DISPLAY", "").strip()
+    if display_forcado:
+        ambiente_chrome["DISPLAY"] = display_forcado
+        display_configurado = display_forcado
+
+    if not display_configurado:
+        xvfb_bin = shutil.which("Xvfb")
+        if not xvfb_bin:
+            raise RuntimeError(
+                "Chrome normal precisa de uma tela gráfica, mas DISPLAY e Xvfb "
+                "não estão disponíveis. Instale/habilite Xvfb na hospedagem ou "
+                "configure CHROME_DISPLAY para uma sessão gráfica existente."
+            )
+
+        display_numero = os.environ.get("CHROME_X_DISPLAY", ":99").strip() or ":99"
+        xvfb_log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "xvfb.log")
+        with open(xvfb_log, "a", encoding="utf-8") as log:
+            xvfb_process = subprocess.Popen(
+                [
+                    xvfb_bin, display_numero, "-screen", "0", "1280x900x24",
+                    "-nolisten", "tcp", "-ac"
+                ],
+                stdout=log,
+                stderr=log,
+                env=ambiente_chrome
+            )
+        time.sleep(1)
+        if xvfb_process.poll() is not None:
+            raise RuntimeError(
+                "Xvfb encerrou ao iniciar. Consulte o arquivo xvfb.log."
+            )
+        ambiente_chrome["DISPLAY"] = display_numero
+        print("[NAVEGADOR] Tela gráfica virtual iniciada:", display_numero)
+    else:
+        print("[NAVEGADOR] Usando display gráfico:", display_configurado)
+
+    porta_debug = int(os.environ.get("CHROME_REMOTE_DEBUGGING_PORT", "9222"))
+    if not 1024 <= porta_debug <= 65535:
+        raise ValueError("CHROME_REMOTE_DEBUGGING_PORT precisa estar entre 1024 e 65535.")
+
+    # A porta de depuração escuta somente no próprio container.
+    comando_chrome = [
+        chrome_bin,
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-notifications",
+        "--disable-features=UseDBus",
+        "--disable-crash-reporter",
+        "--disable-breakpad",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--remote-debugging-address=127.0.0.1",
+        f"--remote-debugging-port={porta_debug}",
+        "--remote-allow-origins=*",
+        "--user-data-dir=" + PERFIL,
+        "--window-size=1280,900",
+        "--lang=pt-BR",
+        "about:blank"
+    ]
+
+    chrome_log = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "chrome-remote-debugging.log"
+    )
+    with open(chrome_log, "a", encoding="utf-8") as log:
+        chrome_process = subprocess.Popen(
+            comando_chrome,
+            stdout=log,
+            stderr=log,
+            env=ambiente_chrome
         )
 
-    opcoes.add_argument("--headless=new")
-    opcoes.add_argument("--no-sandbox")
-    opcoes.add_argument("--disable-dev-shm-usage")
-    opcoes.add_argument("--disable-gpu")
-    opcoes.add_argument("--disable-notifications")
-    opcoes.add_argument("--disable-features=UseDBus")
-    opcoes.add_argument("--disable-crash-reporter")
-    opcoes.add_argument("--disable-breakpad")
-    opcoes.add_argument("--window-size=1280,900")
-    opcoes.add_argument("--lang=pt-BR")
+    print("[NAVEGADOR] Chrome iniciado sem modo headless.")
+    print("[NAVEGADOR] Aguardando a porta local de depuração:", porta_debug)
 
-    opcoes.add_argument(
-        "--user-data-dir=" + PERFIL
-    )
+    prazo = time.time() + 40
+    conectado = False
+    while time.time() < prazo:
+        if chrome_process.poll() is not None:
+            raise RuntimeError(
+                "Chrome encerrou antes de abrir a porta de depuração. "
+                "Consulte chrome-remote-debugging.log."
+            )
+        try:
+            with socket.create_connection(("127.0.0.1", porta_debug), timeout=1):
+                conectado = True
+                break
+        except OSError:
+            time.sleep(0.5)
 
-    if opcoes.binary_location:
-        corrigir_permissoes_chrome(opcoes.binary_location)
-        print("[NAVEGADOR] Testando inicialização direta: " + opcoes.binary_location)
-        testar_chrome_independente(opcoes.binary_location)
+    if not conectado:
+        raise RuntimeError(
+            "Chrome não abriu a porta de depuração em 40 segundos. "
+            "Consulte chrome-remote-debugging.log e xvfb.log."
+        )
+
+    opcoes = Options()
+    opcoes.debugger_address = f"127.0.0.1:{porta_debug}"
 
     if CHROMEDRIVER:
         if not os.path.isfile(CHROMEDRIVER):
             raise FileNotFoundError(
                 f"CHROMEDRIVER_PATH aponta para um arquivo inexistente: {CHROMEDRIVER}"
             )
-        print(f"[NAVEGADOR] Usando ChromeDriver manual: {CHROMEDRIVER}")
-        driver = iniciar_webdriver_com_log(opcoes, CHROMEDRIVER)
+        driver_bin = CHROMEDRIVER
     else:
-        # Primeiro tenta o Selenium Manager. Se o ambiente da hospedagem
-        # bloquear ou não conseguir obter o driver, baixa os dois binários
-        # oficiais do Chrome for Testing e tenta novamente sem o Manager.
-        try:
-            driver = webdriver.Chrome(options=opcoes)
-        except Exception as erro_manager:
-            print("[NAVEGADOR] Selenium Manager falhou:", str(erro_manager)[:1200])
-            try:
-                chrome_bin, driver_bin = baixar_chrome_for_testing()
-                opcoes.binary_location = chrome_bin
-                print("[NAVEGADOR] Tentando iniciar com os binários oficiais baixados...")
-                testar_chrome_independente(chrome_bin)
-                driver = iniciar_webdriver_com_log(opcoes, driver_bin)
-            except Exception as erro_fallback:
-                raise RuntimeError(
-                    "Não foi possível iniciar o Chrome. "
-                    "Selenium Manager: "
-                    + str(erro_manager)[:700]
-                    + " | Download direto: "
-                    + str(erro_fallback)[:1200]
-                ) from erro_fallback
+        # Baixa/localiza um ChromeDriver compatível com o Chrome escolhido.
+        _, driver_bin = baixar_chrome_for_testing()
 
+    print("[NAVEGADOR] Conectando Selenium ao Chrome já aberto...")
+    driver = iniciar_webdriver_com_log(opcoes, driver_bin)
     driver.set_page_load_timeout(60)
 
     configurar_user_agent()
 
-    print("[NAVEGADOR] Chromium iniciado.")
-
+    print("[NAVEGADOR] Selenium conectado ao Chrome normal.")
+    print("[NAVEGADOR] Perfil persistente:", PERFIL)
     return driver
 
 
@@ -5736,7 +5803,7 @@ def monitorar_live(modo_automatico=False):
 def encerrar():
 
     global rodando
-    global driver
+    global driver, chrome_process, xvfb_process
 
     rodando = False
 
@@ -5754,6 +5821,30 @@ def encerrar():
             pass
 
         driver = None
+
+    if chrome_process is not None:
+        try:
+            if chrome_process.poll() is None:
+                chrome_process.terminate()
+                chrome_process.wait(timeout=8)
+        except Exception:
+            try:
+                chrome_process.kill()
+            except Exception:
+                pass
+        chrome_process = None
+
+    if xvfb_process is not None:
+        try:
+            if xvfb_process.poll() is None:
+                xvfb_process.terminate()
+                xvfb_process.wait(timeout=5)
+        except Exception:
+            try:
+                xvfb_process.kill()
+            except Exception:
+                pass
+        xvfb_process = None
 
     print("[ENCERRANDO] Bot finalizado.")
 
