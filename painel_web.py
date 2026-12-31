@@ -209,7 +209,7 @@ def painel_usuario():
     en_sel = set((cfg["vozes_en"] or "").split(","))
     def checks(lang, selected):
         return "".join(f'<label class="voice"><input type="checkbox" name="vozes_{lang}" value="{v}" {"checked" if v in selected else ""}><span>{lang.upper()} — Voz {i+1} <small>({v[:8]}…)</small></span></label>' for i,v in enumerate(VOZES_PADRAO[lang]))
-    html = f"""<section><h2>Olá, {usuario['nome']}</h2><p>Conta: {usuario['email']}</p>
+    html = f"""<section><h2>Olá, {usuario['nome']}</h2><p>Conta: {usuario['email']}</p><p class="muted">ID da conta: <code>{uid}</code></p>
     <form method="post"><input type="hidden" name="_csrf" value="{{csrf}}"><h3>Fish Audio</h3><label>API key</label>
     <input name="fish_key" type="password" autocomplete="new-password" placeholder="Digite para substituir a chave salva">
     <label class="voice"><input type="checkbox" name="manter_chave" value="1" checked>Manter a chave salva se o campo ficar vazio</label>
