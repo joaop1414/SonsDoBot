@@ -16,7 +16,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from flask import Flask, jsonify, Response
+from flask import Flask, jsonify, Response, request
 from flask_sock import Sock
 from painel_web import painel, carregar_configuracao_tts
 from selenium import webdriver
@@ -3799,7 +3799,7 @@ def pagina_inicial():
 
     return Response(
         "Servidor do YouTube Bot está funcionando. "
-        "Abra /obs no navegador do OBS.",
+        "Abra /obs?v=ID_DA_LIVE no navegador do OBS.",
         mimetype="text/plain"
     )
 
@@ -3897,12 +3897,10 @@ def api_audio_tts(audio_id):
         return Response("Informe um ID de live válido no parâmetro v.", status=400)
     with lock_audios_tts:
         item = audios_tts.get(audio_id)
-        if (
-            item is None
-            or time.time() - item['criado'] > 300
-            or item.get("live_id") != live_id
-        ):
+        if item is None or time.time() - item['criado'] > 300:
             audios_tts.pop(audio_id, None)
+            return Response('Áudio não encontrado ou expirado.', status=404)
+        if item.get("live_id") != live_id:
             return Response('Áudio não encontrado ou expirado.', status=404)
         conteudo = item['conteudo']
     return Response(conteudo, mimetype='audio/mpeg', headers={'Cache-Control': 'no-store', 'Content-Length': str(len(conteudo))})
